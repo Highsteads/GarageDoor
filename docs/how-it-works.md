@@ -63,7 +63,7 @@ The plugin checks the light every second, but only sends a command when its answ
 
 ## The lamps in the house
 
-This is optional. I use it so anyone in the house can see what the garage door is doing without looking. If you pick a colour lamp, and a second lamp if you like, the plugin sets them each time the door changes, unless Shadow Mode is on:
+This is optional. I use it so anyone in the house can see what the garage door is doing without looking. If you pick a colour lamp, and a second lamp if you like, the plugin sets them each time the door changes, unless Shadow Mode is on. Starting the plugin, or Indigo, is not a change, so it leaves the lamps as they are:
 
 | The door is | The colour lamp | The second lamp |
 |---|---|---|

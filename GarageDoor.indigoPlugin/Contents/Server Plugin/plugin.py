@@ -5,8 +5,13 @@
 #              how long it has been open, the alarm when it is left that way,
 #              and the light that follows whoever walked in.
 # Author:      CliveS & Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5
-# Date:        01-11-2026
-# Version:     1.12
+# Date:        03-12-2026
+# Version:     1.13
+#
+# v1.13 (03-12-2026, Claude Opus 5.5): starting the plugin no longer drives the
+# hall and conservatory lamps. The first look after a start counted as the door
+# shutting, so each start switched the lamps to match a door nobody had touched,
+# and a start before the Zigbee bridge logged two "plugin not running" errors.
 #
 # v1.12 (01-11-2026, Claude Opus 5.5): Open and Close no longer press the
 # button again for a door already heading that way, or one that is moving and
@@ -511,7 +516,14 @@ class Plugin(indigo.PluginBase):
                     self._queue_event(EV_STUCK, dev)
                 self.logger.info(f"{dev.name}: {G.describe(state, direction=direction)}")
 
-            self._apply_lamps(dev, state, props)
+            # The lamps announce a change of door, and the plugin starting is not
+            # one. Until 1.13 the first look after a start drove them as if the
+            # door had just shut, so every start switched the hall and
+            # conservatory lamps to match a door nobody had touched, and a start
+            # that came before the Zigbee bridge's logged two "device plugin ...
+            # not running" errors.
+            if not initial:
+                self._apply_lamps(dev, state, props)
         elif lamps_mode_changed:
             # No door change to ride on, so a change of Shadow Mode would leave
             # the lamps as they were until the door next moved.

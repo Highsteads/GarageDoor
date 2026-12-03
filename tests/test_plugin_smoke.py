@@ -432,6 +432,7 @@ def test_an_unreadable_reference_is_warned_about_once(plugin):
     p.logger.warning = lambda m, *a, **k: said.append(str(m))
     p.startup()
     p.deviceStartComm(door)
+    p._apply_lamps(door, "closed", dict(door.pluginProps))   # the door shutting
     p._apply_lamps(door, "closed", dict(door.pluginProps))
     p._apply_lamps(door, "closed", dict(door.pluginProps))
     hits = [m for m in said if "restore reference" in m]
@@ -449,6 +450,8 @@ def test_no_reference_configured_still_turns_the_lamps_off(plugin):
     door = _lamp_door(ind, "")
     p.startup()
     p.deviceStartComm(door)
+    assert _lamp_commands(ind) == []                     # starting is not a door change
+    p._apply_lamps(door, "closed", dict(door.pluginProps))   # the door shutting
     assert ("off", 301) in ind.commands and ("off", 302) in ind.commands
 
 
@@ -461,6 +464,8 @@ def test_a_readable_reference_that_is_on_restores(plugin):
     door = _lamp_door(ind, "303")
     p.startup()
     p.deviceStartComm(door)
+    assert _lamp_commands(ind) == []                     # starting is not a door change
+    p._apply_lamps(door, "closed", dict(door.pluginProps))   # the door shutting
     assert ("on", 302) in ind.commands, "the conservatory should come back on"
     assert any(c[0] == "color" and c[1] == 301 for c in ind.commands), "the hall lamp should restore"
 
@@ -474,8 +479,27 @@ def test_a_readable_reference_that_is_off_turns_them_off(plugin):
     door = _lamp_door(ind, "303")
     p.startup()
     p.deviceStartComm(door)
+    assert _lamp_commands(ind) == []                     # starting is not a door change
+    p._apply_lamps(door, "closed", dict(door.pluginProps))   # the door shutting
     assert ("off", 301) in ind.commands and ("off", 302) in ind.commands
 
+
+
+def test_starting_the_plugin_leaves_the_lamps_alone(plugin):
+    """03-12-2026: every start drove the lamps as if the door had just shut. Woad
+    starts Garage Door before the Zigbee bridge, so each start logged two
+    "device plugin Zigbee2MQTT Bridge not running" errors, and with the bridge
+    up a plugin restart switched the hall and conservatory lamps off."""
+    p, ind, _, _ = plugin
+    _lamps_live(p, ind)
+    ind.devices.add(FakeDevice(301, "Hall Lamp", {"onState": True}))
+    ind.devices.add(FakeDevice(302, "Conservatory", {"onOffState": True}))
+    ind.devices.add(FakeDevice(303, "Reference Lamp", {"onState": False}))
+    door = _lamp_door(ind, "303")
+    p.startup()
+    p.deviceStartComm(door)
+    assert door.states["doorState"] == "closed"
+    assert _lamp_commands(ind) == [], f"a start sent lamp commands: {_lamp_commands(ind)}"
 
 # ══════════════════════════════════════════════════════════════════════
 # v1.8 — settings and notes that were ignored

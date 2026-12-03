@@ -7,6 +7,10 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.13 — 3 December 2026
+
+- **Starting the plugin leaves the lamps alone.** When the plugin started, or Indigo did, it set the hall and conservatory lamps as if the door had just shut. With the reference lamp off, that switched both lamps off every time, and if the plugin started before the plugin that runs the lamps, the Event Log showed two "device plugin ... not running" errors. The lamps now change only when the door does.
+
 ## 1.12 — 1 November 2026
 
 Seven fixes to how the plugin operates the door and reports it.
