@@ -424,6 +424,48 @@ def test_a_reversal_back_to_the_same_end_is_not_timed(plugin):
     assert "travelSeconds" not in door.states
 
 
+def test_a_run_that_went_stuck_leaves_travel_time_alone(plugin):
+    """GD5 (1.13.4): time spent stuck is not travel. Until 1.13.4 a door that
+    jammed and later closed recorded the whole stuck spell (4465 s)."""
+    p, ind, door, _ = plugin
+    p.startup()
+    p.deviceStartComm(door)
+    _set_contacts(ind, True, False)              # shut
+    p._evaluate(door.id)
+    _set_contacts(ind, False, False)             # leaves the bottom
+    p._evaluate(door.id)
+    p.doors[door.id]["moving_since"] -= 10
+    door.states["travelSeconds"] = 14            # the previous full run
+    p.doors[door.id]["moving_since"] -= 4451
+    p._evaluate(door.id)                         # stuck
+    assert door.states["doorState"] == "stuck"
+    _set_contacts(ind, False, True)              # reaches the top much later
+    p._evaluate(door.id)
+    assert door.states["doorState"] == "open"
+    assert door.states["travelSeconds"] == 14
+
+
+def test_a_full_run_after_a_stuck_one_is_timed_again(plugin):
+    p, ind, door, _ = plugin
+    p.startup()
+    p.deviceStartComm(door)
+    _set_contacts(ind, True, False)
+    p._evaluate(door.id)
+    _set_contacts(ind, False, False)
+    p._evaluate(door.id)
+    p.doors[door.id]["moving_since"] -= 100
+    p._evaluate(door.id)
+    _set_contacts(ind, False, True)
+    p._evaluate(door.id)
+    assert "travelSeconds" not in door.states
+    _set_contacts(ind, False, False)             # closing
+    p._evaluate(door.id)
+    p.doors[door.id]["moving_since"] -= 13
+    _set_contacts(ind, True, False)
+    p._evaluate(door.id)
+    assert door.states["travelSeconds"] == 13
+
+
 # ══════════════════════════════════════════════════════════════════════
 # F18: a failing tick is logged in full once, not every second
 # ══════════════════════════════════════════════════════════════════════

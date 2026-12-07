@@ -6,7 +6,11 @@
 #              and the light that follows whoever walked in.
 # Author:      CliveS & Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5
 # Date:        07-12-2026
-# Version:     1.13.3
+# Version:     1.13.4
+#
+# v1.13.4 (07-12-2026, Claude Sonnet 5.5): Last travel time ignores a run that
+# went stuck. The time a jammed door sat stuck is not travel, so a run that
+# passed through Stuck no longer sets travelSeconds (st went_stuck).
 #
 # v1.13.3 (07-12-2026, Claude Sonnet 5.5): the 1.13.2 audit's carries. The
 # door state, direction and Is fully open go into the pass's batch before the
@@ -806,8 +810,14 @@ class Plugin(indigo.PluginBase):
                 if state == G.UNKNOWN:
                     st["moving_since"] = None           # no reading is not travel
                     st["travel_from"] = None
+                    st["went_stuck"] = False
+                elif state == G.STUCK:
+                    # A run that jammed is not a full run: the time it sat stuck
+                    # is not travel, so it leaves Last travel time alone (1.13.4).
+                    st["went_stuck"] = True
                 elif state == G.MOVING and st["moving_since"] is None:
                     st["moving_since"] = now
+                    st["went_stuck"] = False
                     # Only travel seen leaving an end can be timed end to end.
                     st["travel_from"] = (previous if previous in (G.CLOSED, G.OPEN)
                                          and not initial else None)
@@ -817,11 +827,13 @@ class Plugin(indigo.PluginBase):
                     # to the same end was recorded too.
                     start_end = st.get("travel_from")
                     if (st["moving_since"] and previous in (G.MOVING, G.STUCK)
+                            and not st.get("went_stuck")
                             and start_end in (G.CLOSED, G.OPEN) and start_end != state):
                         self._set(dev, "travelSeconds", int(now - st["moving_since"]),
                                   batch=batch)
                     st["moving_since"] = None
                     st["travel_from"] = None
+                    st["went_stuck"] = False
 
                 if G.is_shut(state):
                     st["left_closed_at"] = None

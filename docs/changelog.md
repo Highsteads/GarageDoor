@@ -7,6 +7,12 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.13.4 — 7 December 2026
+
+One fix to the travel time.
+
+- **Last travel time leaves out a stuck spell.** A door that jammed and then closed an hour later used to record that whole hour as its last travel time. A run that passed through **Stuck** now leaves the figure as it was, so it still means one full trip from one end to the other.
+
 ## 1.13.3 — 7 December 2026
 
 A small follow-up to the full review.
