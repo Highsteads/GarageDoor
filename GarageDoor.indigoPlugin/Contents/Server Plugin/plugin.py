@@ -6,7 +6,13 @@
 #              and the light that follows whoever walked in.
 # Author:      CliveS & Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5
 # Date:        07-12-2026
-# Version:     1.13.2
+# Version:     1.13.3
+#
+# v1.13.3 (07-12-2026, Claude Sonnet 5.5): the 1.13.2 audit's carries. The
+# door state, direction and Is fully open go into the pass's batch before the
+# transition stage, so an event fired from the failure path always matches what
+# was written. The failed pass's queued events are cleared off the exception
+# once fired. Tests check events never fire while the lock is held.
 #
 # v1.13.2 (07-12-2026, Claude Opus 5.5): the second batch of the December deep
 # review. A contact with no `contact` state, or one not heard from for
@@ -672,7 +678,12 @@ class Plugin(indigo.PluginBase):
             else:
                 failure = None
         if failure is not None:
-            self._fire_all(getattr(failure, "_garage_queued", None) or [])
+            leftover = getattr(failure, "_garage_queued", None) or []
+            try:
+                failure._garage_queued = None       # never carried by a re-raised fault
+            except Exception:
+                pass
+            self._fire_all(leftover)
             raise failure
         self._fire_all(queued)
 
@@ -761,6 +772,14 @@ class Plugin(indigo.PluginBase):
             direction = G.door_direction(state, st.get("last_settled"))
             if state in (G.CLOSED, G.OPEN):
                 st["last_settled"] = state
+
+            # The state the pass has decided on goes into the batch before any
+            # stage that can queue an event or raise (1.13.3), so an event that
+            # goes out from the failure path is never for a state that was not
+            # written.
+            self._set(dev, "doorState", G.published_state(state, direction), batch=batch)
+            self._set(dev, "direction", direction, batch=batch)
+            self._set(dev, "isOpen", state == G.OPEN, batch=batch)
 
             # --- transitions -------------------------------------------------
             stuck_announced = False
@@ -888,9 +907,6 @@ class Plugin(indigo.PluginBase):
             # Collected, and written in one call at the end of the pass (1.13.2), so
             # a trigger on doorState never reads isOpen or leftClosedAt half done.
             open_min = ((now - st["left_closed_at"]) / 60.0) if st["left_closed_at"] else 0.0
-            self._set(dev, "doorState", G.published_state(state, direction), batch=batch)
-            self._set(dev, "direction", direction, batch=batch)
-            self._set(dev, "isOpen", state == G.OPEN, batch=batch)
             self._set(dev, "openDurationMinutes", int(open_min), batch=batch)
             self._set(dev, "sensorsHealthy", healthy, batch=batch)
             self._set(dev, "sensorProblem", problem, batch=batch)

@@ -7,6 +7,12 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.13.3 — 7 December 2026
+
+A small follow-up to the full review.
+
+- **A trigger never runs for a state that was not saved.** If the plugin hit a fault part-way through noticing the door open, **Door Opened** could run while **Door state** still said closed. The door's state is now saved first, so the two always agree.
+
 ## 1.13.2 — 7 December 2026
 
 The second round of fixes from the full review, most of them about sensors that cannot be trusted and things that went unsaid.

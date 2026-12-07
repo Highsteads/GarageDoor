@@ -2,7 +2,7 @@
 
 **One Indigo device that knows where your garage door is, and tells you when it has been left open.**
 
-**Version:** 1.13.2 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
+**Version:** 1.13.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
 
 **[Read the full guide](https://highsteads.github.io/GarageDoor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -49,6 +49,8 @@ I wrote it because six different scripts and pages in my Indigo system each work
 The [full guide](https://highsteads.github.io/GarageDoor/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.13.3** — A small safety fix to the door's bookkeeping. If the plugin hit a fault part-way through noticing the door open, the Door Opened trigger could run while the door's state still read closed. The state is now saved first, so the two always agree.
 
 **v1.13.2** — A contact sensor with no contact state, or one not heard from for 17 hours, is now reported, and a light-level or presence sensor that is switched off, offline or whose plugin has stopped is warned about instead of quietly keeping the light off. An optional device can now be set back to none. Last travel time only counts a full trip, a fault that repeats is logged once with its detail instead of every second, and the alarm's Event Log line reads as proper sentences. The signal lamp no longer stays blue after an outage that outlived a restart, a start while the door is moving no longer leaves the garage light off, and with the repeat at 0 a stuck door still runs Still Open once. Is open is now labelled Is fully open: use Door state for a door part-way, stuck or unknown.
 

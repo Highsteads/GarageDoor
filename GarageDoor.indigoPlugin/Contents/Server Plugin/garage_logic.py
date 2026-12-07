@@ -78,8 +78,9 @@ DEFAULTS = {
     "operationDebounceSeconds": 5,
     # A contact not heard from for this long is reported (sensorFault), but
     # its last reading is still used. 0 turns the check off. z2m's own
-    # battery-device timeout is 25 hours, so this says it first. 17 is four
-    # missed check-ins of the 4 h 7 min the contacts keep here.
+    # battery-device timeout is 25 hours, so this says it first. A typical
+    # Zigbee contact checks in every few hours, so 17 hours allows about four
+    # missed check-ins.
     "silentContactHours":       17,
 }
 
