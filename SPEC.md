@@ -69,7 +69,7 @@ by actions, not by a switch.
 | State | Type | Notes |
 |---|---|---|
 | `doorState` | List enum | `closed` / `open` / `moving` / `stuck` / `unknown`. **Display state.** An enum auto-generates `doorState.closed` etc. as bool sub-states, which makes trigger conditions trivial |
-| `isOpen` | Boolean | Convenience for consumers that just want the one bit |
+| `isOpen` | Boolean | True only when fully open; false for moving, stuck and unknown, so false is not "shut". Consumers that need more read `doorState` |
 | `openDurationMinutes` | Integer | 0 when closed |
 | `alertLevel` | Integer | 0 quiet, 1 left-open, 2 urgent |
 | `lastOpened` / `lastClosed` | String | Local timestamps |
@@ -156,7 +156,7 @@ logic — stays yours, in the action groups that already implement it.
 | `doorLeftOpen` | First alarm threshold |
 | `doorStillOpen` | Escalation threshold |
 | `doorStuck` | Mid-travel past the travel timeout |
-| `sensorFault` | Both reeds made, or a contact silent too long |
+| `sensorFault` | Both reeds made; a contact disabled, in error, offline, missing its `contact` state or whose plugin is stopped; or a contact silent too long (`lastSeen` older than `silentContactHours`, report only) |
 
 Alerting rides these: `doorLeftOpen` and `doorStillOpen`, plus `alertLevel` and
 `openDurationMinutes` on the device for any condition you want to build. No

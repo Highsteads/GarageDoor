@@ -32,12 +32,12 @@ These are the names you see when you build a trigger or a control page.
 |---|---|
 | **Door state** | Closed, Opening, Open, Closing, Moving, Stuck or Unknown, as above. |
 | **Direction of travel** | **opening** or **closing** while the door is between its two ends, worked out from the end it was last seen at, and **none** otherwise. A page or trigger that opens mid-trip can use it to say which way the door is going. |
-| **Is open** | True only when the door is fully open, not while it is moving or stuck. |
+| **Is fully open** | True only when the door is fully open, and false while it is moving, stuck or unknown, so false does not mean shut. Use **Door state** if you need to tell those apart. Shown as **Is open** before 1.13.2. |
 | **Minutes open** | How many whole minutes since the door last left the closed position, and 0 when it is closed. If the plugin restarts while the door is open, the count carries on from when the door was opened. |
 | **Open since** | The date and time the door last left the closed position, and blank while it is closed. |
 | **Last left-open alert** | When the plugin last raised a left-open alert for this opening, and blank while the door is closed or before the first alert. |
 | **Alert level** | 0 when all is well, 1 when the door has been left open, and 2 when that has become urgent. The [How it works](how-it-works.md) page explains when each one applies. |
-| **Last travel time (s)** | How many seconds the door took on its last trip, from leaving one end to reaching an end. A door that gets slower over the months can be a sign the springs need attention. |
+| **Last travel time (s)** | How many seconds the door took on its last full trip, from leaving one end to reaching the other. A start part-way or a door that turned back is not counted. A door that gets slower over the months can be a sign the springs need attention. |
 | **Sensors healthy** | False when a sensor is switched off, marked as in error or offline by its plugin, or no longer exists, and when both sensors say the door is at their end at once, which usually means a sensor or magnet has come loose. |
 | **Sensor problem** | What is wrong, in a sentence that names the sensor, such as "the bottom contact sensor 'Garage Bottom' is offline". Blank when nothing is. |
 | **Last opened** | The date and time the door last reached the top, such as `2026-09-27 08:15:04`. |

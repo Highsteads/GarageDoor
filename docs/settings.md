@@ -37,6 +37,7 @@ Both are needed. Until they are picked, the Event Log says the door is not confi
 | **Pulse length (ms)** | How long the relay stays on for each press, in thousandths of a second. 1000, one second, to start with. A blank box or 0 means one second, and anything over 10000 is cut to ten seconds, because an opener wants a press, not a held button. |
 | **Travel timeout (s) — longer than this and it is stuck** | How many seconds the door may spend between the two ends before it counts as stuck. 30 to start with. Set it a little longer than your door takes to open or close. It must be at least 5. |
 | **Ignore repeat operations within (s)** | How many seconds after one press another is ignored, so a double tap on a button does not stop the door half-way. 5 to start with. 0 lets every press through. |
+| **Report a contact not heard from for (hours, 0 = never)** | How many hours a contact sensor may go without being heard from before the plugin reports it, by its **lastSeen** state. 17 to start with. The door's position is not changed by it. A sensor with no lastSeen state, which is most that are not Zigbee, is never reported. 0 turns the check off. |
 
 ### The alarm
 

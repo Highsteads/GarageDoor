@@ -16,12 +16,13 @@ The two contact sensors are **position sensors**. Each one only says whether the
 - neither sees the door — **Moving**, and **Stuck** once that has gone on longer than the travel timeout
 - both see the door — **Unknown**, because that cannot happen, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
 - either sensor has no reading at all — **Unknown**
-- either sensor is switched off in Indigo, marked as in error by its plugin, or reported offline — **Unknown**, with **Sensors healthy** false and **Sensor problem** naming the sensor, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
+- either sensor is switched off in Indigo, marked as in error by its plugin, reported offline, belongs to a plugin stopped for three minutes, or has no **contact** state — **Unknown**, with **Sensors healthy** false and **Sensor problem** naming the sensor, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
+- a sensor has not been heard from for longer than **Report a contact not heard from for (hours)** — the door keeps the position the sensors give, but **Sensors healthy** goes false, **Sensor problem** names the sensor, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
 - the plugin that owns either sensor has been stopped for three minutes — **Unknown** in the same way, because a stopped plugin leaves its sensors' last readings in place and marks nothing wrong. A plugin restart takes a few seconds, so the three minutes stop every restart turning the door Unknown
 
 A sensor that has never reported is not taken as either answer. Nor is a sensor its plugin has lost: Zigbee2MQTT Bridge, for one, marks a sensor offline and leaves its last reading in place, so a garage that went off the network used to stay **Closed**. The door is only called closed or open when both sensors have said so and both are working.
 
-When the sensors come back and the door is at the same end it was at before they dropped out, the plugin says so in the Event Log and leaves it at that. Nothing has moved, so no **Opened** or **Closed** trigger runs, **Last opened** and **Last closed** keep their times, and the garage light and second lamp are left alone. The signal lamp, which showed blue while the position was unknown, goes back to what it showed before. If the door is at the other end, it really did move, and everything runs as usual.
+When the sensors come back and the door is at the same end it was at before they dropped out, the plugin says so in the Event Log and leaves it at that. Nothing has moved, so no **Opened** or **Closed** trigger runs, **Last opened** and **Last closed** keep their times, and the garage light and second lamp are left alone. The signal lamp, which showed blue while the position was unknown, goes to what the door's end calls for: red if the door is open, and if it is closed, whatever the reference lamp says, as on any close. This happens even if the plugin restarted while the sensors were gone. If the door is at the other end, it really did move, and everything runs as usual.
 
 The plugin hears straight away when either sensor changes, and it also checks every door once a second, which is how it notices a door that has been moving too long or open too long.
 
@@ -39,7 +40,7 @@ The alarm starts counting when the door leaves the closed position, and stops th
 
 A door whose sensors drop out while it is closed has not been seen to move, so it waits for the first alert time before the alarm counts it. After that, an Unknown door alarms like an open one, worded "Garage door position is unknown", because nobody can see it is shut.
 
-Each time it raises an alert, the plugin writes a warning to the Event Log, such as "Garage door is open (for 15 minutes)", with "Nobody is home." or "It is dark." added when they apply. It also runs your **Garage Door Left Open** triggers at level 1, or your **Garage Door Still Open (urgent)** triggers at level 2. It raises an alert:
+Each time it raises an alert, the plugin writes a warning to the Event Log, such as "Garage door has been open for 15 minutes.", with "Nobody is home." or "It is dark." added when they apply. It also runs your **Garage Door Left Open** triggers at level 1, or your **Garage Door Still Open (urgent)** triggers at level 2. It raises an alert:
 
 - as soon as the door reaches level 1 or level 2,
 - again if it goes up from level 1 to level 2,

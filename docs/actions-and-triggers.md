@@ -40,15 +40,15 @@ To use one, create a new trigger, set its type to **Garage Door**, choose the ev
 | **Garage Door Started Closing** | The door leaves the open end. |
 | **Garage Door Left Open** | The plugin raises a level 1 alert — the door has been open for the first alert time — and again at each repeat. |
 | **Garage Door Still Open (urgent)** | The plugin raises a level 2, urgent, alert, and again at each repeat. |
-| **Garage Door Stuck Part-Way** | The door has been between the two ends for longer than the travel timeout. The alarm goes urgent at the same moment, but this trigger is the one that says so: **Garage Door Still Open (urgent)** waits for the next repeat if the door stays stuck. |
+| **Garage Door Stuck Part-Way** | The door has been between the two ends for longer than the travel timeout. The alarm goes urgent at the same moment, but this trigger is the one that says so: **Garage Door Still Open (urgent)** waits for the next repeat if the door stays stuck. With **Repeat the alert every** at 0 there is no next repeat, so Still Open runs once alongside this one. |
 | **Garage Door Did Not Move When Pressed** | The plugin pressed the button for a door that was fully open or fully closed, and 15 seconds later the door was still there. Check the opener's power, the relay and its wiring. |
-| **Garage Door Sensor Fault** | Both sensors say the door is at their end, which cannot be true, or a sensor has been switched off, marked as in error or offline by its plugin, or deleted. **Sensor problem** on the device says which. |
+| **Garage Door Sensor Fault** | Both sensors say the door is at their end, which cannot be true, or a sensor has been switched off, marked as in error or offline by its plugin, deleted, has no **contact** state, belongs to a plugin that has been stopped for three minutes, or has not been heard from for longer than **Report a contact not heard from for (hours)**. **Sensor problem** on the device says which. |
 
 The [How it works](how-it-works.md) page explains when each alert is raised and at which level.
 
 These triggers run in Shadow Mode as well, but not when the plugin starts up, because nothing has happened then.
 
-For example, you could have **Garage Door Left Open** send a quiet notification to your phone, and **Garage Door Still Open (urgent)** send one that makes a noise. The plugin sends nothing of its own, so without triggers like these a door left open shows only as a warning in the Event Log.
+For example, you could have **Garage Door Left Open** send a quiet notification to your phone, and **Garage Door Still Open (urgent)** send one that makes a noise. If you have a trigger on **Still Open (urgent)**, give it a companion on **Garage Door Stuck Part-Way**, because a stuck door runs Stuck first and Still Open only at the next repeat. The plugin sends nothing of its own, so without triggers like these a door left open shows only as a warning in the Event Log.
 
 ## Conditions and control pages
 

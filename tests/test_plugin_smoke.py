@@ -49,6 +49,15 @@ class FakeDevice:
         if clearErrorState:
             self.errorState = ""
 
+    def updateStatesOnServer(self, changes, clearErrorState=True):
+        # Like Indigo: a list of {"key", "value"} dicts in one call. Each one
+        # goes through updateStateOnServer, so a test that makes that refuse
+        # makes this refuse too. self.batches records each call.
+        self.batches = getattr(self, "batches", [])
+        self.batches.append([c["key"] for c in changes])
+        for c in changes:
+            self.updateStateOnServer(c["key"], c["value"], clearErrorState=clearErrorState)
+
 
 class FakeVariable:
     def __init__(self, var_id, name, value):
@@ -486,8 +495,8 @@ def test_a_readable_reference_that_is_off_turns_them_off(plugin):
 
 
 def test_starting_the_plugin_leaves_the_lamps_alone(plugin):
-    """03-12-2026: every start drove the lamps as if the door had just shut. Woad
-    starts Garage Door before the Zigbee bridge, so each start logged two
+    """03-12-2026: every start drove the lamps as if the door had just shut. A
+    server that starts Garage Door before the Zigbee bridge, each start logged two
     "device plugin Zigbee2MQTT Bridge not running" errors, and with the bridge
     up a plugin restart switched the hall and conservatory lamps off."""
     p, ind, _, _ = plugin
@@ -782,9 +791,13 @@ def test_a_contact_coming_back_clears_the_problem(plugin):
 
 
 def test_a_contact_with_no_reading_yet_is_still_unknown_and_healthy(plugin):
-    """Unchanged: a sensor that has never reported is silent, not faulty."""
+    """Unchanged: a sensor that has never reported is silent, not faulty.
+
+    Its `contact` state exists with no value yet. A device with no `contact`
+    state at all is a different thing, a sensor of the wrong kind, and is
+    reported (1.13.2, test_deep_review_gd2.py)."""
     p, ind, door, _ = plugin
-    del ind.devices[101].states["contact"]
+    ind.devices[101].states["contact"] = None
     p.startup()
     p.deviceStartComm(door)
     assert door.states["doorState"] == "unknown"

@@ -265,7 +265,7 @@ def test_an_uncertain_door_shows_open_never_closed(state, invert):
 # ══════════════════════════════════════════════════════════════════════
 
 def test_the_message_says_what_is_wrong():
-    assert g.describe(g.CLOSED) == "Garage door is closed"
+    assert g.describe(g.CLOSED) == "Garage door is closed."
     assert "stuck part-way" in g.describe(g.STUCK)
     assert "for 20 minutes" in g.describe(g.OPEN, open_minutes=20)
     msg = g.describe(g.OPEN, open_minutes=20, away=True, night=True)
@@ -463,9 +463,9 @@ def test_a_door_never_seen_settle_is_not_guessed_at():
 
 
 def test_the_log_line_says_which_way_when_it_knows():
-    assert g.describe(g.MOVING, direction="opening") == "Garage door is opening"
-    assert g.describe(g.MOVING, direction="closing") == "Garage door is closing"
-    assert g.describe(g.MOVING) == "Garage door is moving"
+    assert g.describe(g.MOVING, direction="opening") == "Garage door is opening."
+    assert g.describe(g.MOVING, direction="closing") == "Garage door is closing."
+    assert g.describe(g.MOVING) == "Garage door is moving."
 
 
 def test_published_state_names_the_direction():

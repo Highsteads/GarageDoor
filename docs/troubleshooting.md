@@ -36,7 +36,7 @@ The door took longer than the travel timeout to get from one end to the other. L
 ## The garage light does not come on
 
 - Check you have picked a **Garage light** in the door's settings, and that Shadow Mode is off.
-- If **Only light it when it is dark** is ticked and you have a **Light-level sensor**, it must read at or below **Dark below (lux)**. If the sensor has stopped giving a reading, the plugin leaves the light alone.
+- If **Only light it when it is dark** is ticked and you have a **Light-level sensor**, it must read at or below **Dark below (lux)**. If the sensor has stopped giving a reading, is switched off, offline, or belongs to a plugin that has stopped, the plugin leaves the light alone and says so once in the Event Log.
 - With no light-level sensor, the plugin goes by the **"Dark" variable**, so the light stays off while that variable is **false**.
 - If **Only light it if somebody is actually in there** is ticked, the presence sensor must show somebody. Try unticking it.
 

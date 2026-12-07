@@ -7,11 +7,28 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.13.2 — 7 December 2026
+
+The second round of fixes from the full review, most of them about sensors that cannot be trusted and things that went unsaid.
+
+- **A contact sensor of the wrong kind is reported.** If a sensor picked as a contact has no **contact** state, such as one with only an on/off state, the door shows **Unknown**, **Sensor problem** says why, and your **Garage Door Sensor Fault** triggers run. Before, the door just sat at Unknown with healthy sensors and nothing in the Event Log.
+- **A contact not heard from for a long time is reported.** If a contact sensor's **lastSeen** state (Zigbee2MQTT Bridge keeps one) is older than the new **Report a contact not heard from for (hours)** setting, 17 to start with, the plugin logs a warning, **Sensors healthy** goes false and the Sensor Fault triggers run. The door's position still comes from the sensors, because a door that has not moved sends nothing. A sensor with no lastSeen state is never reported, and 0 turns the check off.
+- **The light-level and presence sensors are checked too.** If either is switched off in Indigo, in error, offline, missing the state the plugin reads, or belongs to a plugin that has been stopped for three minutes, the Event Log says so once, and the garage light is left as it is while the door is open, rather than going by a reading that may be out of date. **Test Garage Door Setup** now checks their states.
+- **An optional device can be cleared.** Indigo drops a **- none -** choice with an empty value from a list, so once you had picked a light or lamp you could not go back to none. The choice now carries a value Indigo keeps. The same goes for **- any door -** on the triggers.
+- **Last travel time is a full trip.** It is now only written when the plugin saw the door leave one end and reach the other, not after a start part-way or a door that turned back.
+- **A fault that repeats is logged once, in full.** If the plugin's once-a-second check kept failing, it logged one short error line every second. It now logs the first one with the detail needed to find the cause, stays quiet while it repeats, and says when it works again.
+- **The alarm's Event Log line reads properly,** for example "Garage door has been open for 1 hour and 5 minutes. Nobody is home." Before, it said "1 minutes", never went past minutes and had no full stop.
+- **The door's states are written together,** so a trigger on **Door state** never sees **Is open** or **Open since** half updated.
+- **Is open** is now labelled **Is fully open**. It was always false for a door part-way, stuck or unknown. Use **Door state** for those.
+- **The signal lamp is put right after an outage that outlived a restart.** If the plugin or the door device restarted while the sensors were gone, the lamp stayed blue until the door next moved. It now goes to what the door's end calls for once the sensors are back, and so does a lamp still blue when the plugin starts with the door at an end. Only the signal lamp is touched.
+- **A start while the door is moving no longer leaves the garage light off.** After dark the light now comes on as it should when the door reaches the top.
+- **With "Repeat the alert every" at 0, a stuck door still runs Still Open once,** alongside Door Stuck, as before 1.13.1. With a repeat set, Still Open waits for the first repeat.
+
 ## 1.13.1 — 7 December 2026
 
 Fixes from a full review of the plugin, mostly about sensors that drop out and presses that could send the door the wrong way.
 
-- **A sensor dropping out is not the door moving.** If the contact sensors lost touch and came back with the door at the same end, the plugin used to run your **Garage Door Closed** or **Opened** triggers, write a new **Last closed** or **Last opened** time and reset the lamps, for a door nobody had touched. It now says in the Event Log that the door is as it was and leaves it there. The signal lamp, blue while the position was unknown, goes back to what it showed before, and the second lamp is left alone.
+- **A sensor dropping out is not the door moving.** If the contact sensors lost touch and came back with the door at the same end, the plugin used to run your **Garage Door Closed** or **Opened** triggers, write a new **Last closed** or **Last opened** time and reset the lamps, for a door nobody had touched. It now says in the Event Log that the door is as it was and leaves it there. The signal lamp, blue while the position was unknown, goes to what the door's end calls for (red for open, and for closed whatever the reference lamp says), and the second lamp is left alone.
 - **The garage light stays as it is while the door is Unknown.** Before, a sensor dropping out after dark switched it on for as long as the sensors were gone.
 - **A shut door whose sensors drop out gets the first alert time before the alarm counts it.** Before, with nobody home, the urgent **Still Open** trigger ran on the first second of a sensor outage, on a door that had not moved. After the first alert time an Unknown door still raises the alarm, because nobody can see it is shut.
 - **A sensor whose own plugin has stopped no longer counts.** A stopped plugin marks nothing wrong and leaves its sensors on their last readings, so the door went on showing its last position as fact. After three minutes stopped (long enough for a plugin restart to pass unnoticed) the door shows **Unknown** and **Sensor problem** says why. **Open** and **Close** refuse straight away while that plugin is stopped. **Toggle** still presses the button.

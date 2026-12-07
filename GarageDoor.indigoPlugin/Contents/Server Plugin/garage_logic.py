@@ -6,7 +6,13 @@
 #              to light the garage, and what to publish for HomeKit.
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5
 # Date:        07-12-2026
-# Version:     1.5
+# Version:     1.6
+#
+# v1.6 (07-12-2026): contact_silence() says when a contact has not been heard
+# from for silentContactHours (report only, the door's position is not
+# changed). clean_pickers() turns a device picker's "none" ("0", "-1" or "")
+# into "" so every reader can test it the same way. describe() writes whole
+# sentences: a full stop, one space, "1 minute", and hours past sixty minutes.
 #
 # v1.5 (07-12-2026): light_decision() has no opinion on an unknown door, so a
 # sensor outage no longer switches the garage light. alarm_decision() gives an
@@ -70,6 +76,11 @@ DEFAULTS = {
     # for any value and the callers' `or` fell back to 1 s and 5 s every time.
     "pulseMilliseconds":        1000,
     "operationDebounceSeconds": 5,
+    # A contact not heard from for this long is reported (sensorFault), but
+    # its last reading is still used. 0 turns the check off. z2m's own
+    # battery-device timeout is 25 hours, so this says it first. 17 is four
+    # missed check-ins of the 4 h 7 min the contacts keep here.
+    "silentContactHours":       17,
 }
 
 PULSE_MAX_MS = 10000    # a momentary press, never a held button
@@ -248,6 +259,43 @@ def contact_problem(enabled=True, error_state="", availability=None,
     if str(availability or "").strip().lower() == "offline":
         return "is offline"
     return None
+
+
+def contact_silence(last_seen, now, limit_hours):
+    """Why a contact counts as silent, or None.
+
+    last_seen is the contact's own "last heard from" state: Zigbee2MQTT
+    Bridge writes `lastSeen` as local "YYYY-MM-DD HH:MM:SS"; an epoch in
+    seconds or milliseconds is read too. A sensor with no such state, or one
+    that cannot be read, is never called silent: many contacts (Z-Wave, a
+    wired input) have nothing of the kind. Not lastChanged, which moves on any
+    state write, including a bridge restart re-publishing old values.
+
+    A silent contact is reported, not ignored: the reading it last gave may
+    still be right, and a door that has not moved sends nothing.
+    """
+    try:
+        limit = float(limit_hours)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(limit) or limit <= 0:
+        return None
+    seen = None
+    if isinstance(last_seen, bool):
+        seen = None
+    elif isinstance(last_seen, (int, float)):
+        seen = float(last_seen)
+        if seen > 1e11:
+            seen /= 1000.0                     # milliseconds
+    else:
+        seen = parse_stamp(last_seen)
+    if seen is None or not math.isfinite(seen) or seen <= 0:
+        return None
+    if (now - seen) < limit * 3600:
+        return None
+    hours = int(limit) if float(limit).is_integer() else limit
+    unit = "hour" if hours == 1 else "hours"
+    return f"has not been heard from for more than {hours} {unit}"
 
 
 def assess_door(bottom_contact, top_contact, moving_seconds=0.0, cfg=None,
@@ -591,10 +639,38 @@ DEVICE_FIELDS = (
 MIN_TRAVEL_SECONDS = 5
 
 
+# Every device picker on the door, the relay included.
+PICKER_FIELDS = ("relayId",) + tuple(key for key, _ in DEVICE_FIELDS)
+
+# What a picker holds when nothing is picked. Indigo drops a list item whose
+# value is "", so "- none -" carries "0" (1.13.2); "" and "-1" still mean the
+# same, for settings saved before.
+NONE_PICKED = "0"
+
+
 def _picked(value):
     """A device picker's value, or "" when nothing is picked."""
     s = str(value if value is not None else "").strip()
     return "" if s in ("", "0", "-1") else s
+
+
+picked = _picked
+
+
+def clean_pickers(props):
+    """The door's settings with every unpicked device picker as "".
+
+    Until 1.13.2 the "- none -" item was "", and Indigo drops a list item
+    with that value, so an optional device could not be cleared. It is "0"
+    now, and "0" is truthy, so every `if not props.get(key)` in the plugin
+    would have read it as a device. Cleaning once, where the settings are
+    read, keeps every one of those tests right.
+    """
+    out = dict(props or {})
+    for key in PICKER_FIELDS:
+        if key in out:
+            out[key] = _picked(out[key])
+    return out
 
 
 def _whole_number(value):
@@ -652,13 +728,43 @@ def validate_door_config(values):
                 f"The alarm cannot become urgent before it first goes off. Enter "
                 f"{start} minutes or more.")
 
+    silent, ok_silent = _whole_number(values.get("silentContactHours"))
+    if not ok_silent or (silent is not None and silent < 0):
+        errors["silentContactHours"] = ("Enter a whole number of hours, or 0 to turn the "
+                                        "check off.")
+
     return errors
 
 
-def describe(state, open_minutes=None, away=False, night=False, direction=NO_DIRECTION):
-    """One line of plain English for a log or a notification."""
+def duration_words(minutes):
+    """A span as a person says it: "1 minute", "2 hours and 5 minutes"."""
+    try:
+        total = max(0, int(minutes))
+    except (TypeError, ValueError, OverflowError):
+        total = 0
+    hours, mins = divmod(total, 60)
+
+    def plural(n, word):
+        return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+    if hours and mins:
+        return f"{plural(hours, 'hour')} and {plural(mins, 'minute')}"
+    if hours:
+        return plural(hours, "hour")
+    return plural(mins, "minute")
+
+
+def describe(state, open_minutes=None, away=False, night=False, direction=NO_DIRECTION,
+             tail=""):
+    """Plain English sentences for a log or a notification.
+
+    tail is added to the first sentence before its full stop, e.g.
+    ", as it was before its position was lost". Until 1.13.2 the head had no
+    full stop, the extra sentences followed two spaces, and one minute read
+    "1 minutes".
+    """
     if state == CLOSED:
-        return "Garage door is closed"
+        return f"Garage door is closed{tail}."
 
     if state == STUCK:
         head = "Garage door is stuck part-way"
@@ -672,11 +778,15 @@ def describe(state, open_minutes=None, away=False, night=False, direction=NO_DIR
         head = "Garage door is open"
 
     if open_minutes is not None and open_minutes >= 1:
-        head += f" (for {int(open_minutes)} minutes)"
+        span = duration_words(open_minutes)
+        if state == OPEN:
+            head = f"Garage door has been open for {span}"
+        else:
+            head += f", and it has not been seen shut for {span}"
 
-    extra = []
+    sentences = [f"{head}{tail}."]
     if away:
-        extra.append("Nobody is home.")
+        sentences.append("Nobody is home.")
     if night:
-        extra.append("It is dark.")
-    return head + ("  " + " ".join(extra) if extra else "")
+        sentences.append("It is dark.")
+    return " ".join(sentences)
