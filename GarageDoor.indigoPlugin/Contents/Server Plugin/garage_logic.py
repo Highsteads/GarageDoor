@@ -4,9 +4,15 @@
 # Description: Every decision this plugin makes, as pure functions with no
 #              Indigo import — the door's state, when to raise the alarm, when
 #              to light the garage, and what to publish for HomeKit.
-# Author:      CliveS & Claude Opus 5
-# Date:        01-11-2026
-# Version:     1.4
+# Author:      CliveS & Claude Opus 5, Claude Opus 5.5
+# Date:        07-12-2026
+# Version:     1.5
+#
+# v1.5 (07-12-2026): light_decision() has no opinion on an unknown door, so a
+# sensor outage no longer switches the garage light. alarm_decision() gives an
+# unknown door that was last seen shut the first-alert minutes before it may
+# alarm. contact_problem() takes plugin_running, so a contact whose own plugin
+# has stopped is no reading. validate_door_config() checks the door's settings.
 #
 # v1.4 (01-11-2026): homekit_value() shows an unknown or stuck door as open,
 # never leaving HomeKit on a stale "closed"; PRESS_CONFIRM_SECONDS for the
@@ -218,7 +224,8 @@ CONTRADICTION = ("both contact sensors report the door is at their end, "
                  "which cannot both be true")
 
 
-def contact_problem(enabled=True, error_state="", availability=None):
+def contact_problem(enabled=True, error_state="", availability=None,
+                    plugin_running=True):
     """Why a contact sensor's reading cannot be used, or None if it can.
 
     A sensor's plugin can lose it and keep its last value: Zigbee2MQTTBridge
@@ -226,9 +233,15 @@ def contact_problem(enabled=True, error_state="", availability=None):
     straight, that stale value is indistinguishable from a live one, so a
     garage bridge that dropped left the door "closed" with healthy sensors.
     Disabled, in error, or reported offline: none of these is a reading.
+
+    plugin_running False means the sensor's own plugin has stopped. A stopped
+    plugin marks nothing in error, it simply stops writing, so every state it
+    owns keeps its last value and reads exactly like a live one (1.13.1).
     """
     if enabled is False:
         return "is disabled"
+    if plugin_running is False:
+        return "belongs to a plugin that is not running"
     err = str(error_state or "").strip()
     if err:
         return "is offline" if err.lower() == "offline" else f"is in error ({err})"
@@ -341,12 +354,19 @@ def is_shut(state):
 
 
 def alarm_decision(state, open_minutes, away, night, cfg=None,
-                   last_level=ALERT_NONE, last_notified_minutes=None):
+                   last_level=ALERT_NONE, last_notified_minutes=None,
+                   unknown_after_closed=False):
     """Decide the alert level, and whether to say something about it now.
 
     Urgency is not a flat fifteen minutes. A door open in daylight with somebody
     home is an oversight. The same door with the house empty is a different
     event and should not wait.
+
+    unknown_after_closed: the door is unknown because its sensors dropped out
+    while it was seen shut. Unknown is still not reassurance, so it can alarm,
+    but only once the first-alert minutes have passed. Until 1.13.1 an empty
+    house made it urgent on the first tick of a sensor outage, on a door that
+    had not moved.
 
     Returns (level, notify).
     """
@@ -356,6 +376,9 @@ def alarm_decision(state, open_minutes, away, night, cfg=None,
     first    = cfg_get(cfg, "firstAlertMinutes")
     escalate = cfg_get(cfg, "escalateAfterMinutes")
     repeat   = cfg_get(cfg, "repeatEveryMinutes")
+
+    if state == UNKNOWN and unknown_after_closed and open_minutes < first:
+        return ALERT_NONE, False
 
     if state == STUCK:
         level = ALERT_URGENT                       # jammed part-way, tell me now
@@ -395,8 +418,14 @@ def light_decision(state, present, lux, cfg=None, dark=None, lux_configured=True
     comes on whenever the door opens. Until v1.8 this case returned None, and
     the light was switched off on every close but never on.
 
+    An unknown door is no opinion: the sensors have dropped out, and the door
+    has not been seen to move. Until 1.13.1 it counted as not shut, so a
+    sensor outage after dark switched the garage light on for its length.
+
     Returns True (on), False (off), or None (no opinion — leave it alone).
     """
+    if state == UNKNOWN:
+        return None
     if is_shut(state):
         return False
 
@@ -543,6 +572,87 @@ def homekit_value(state, invert=True):
     if state in (OPEN, UNKNOWN, STUCK):
         return "off" if invert else "on"
     return None
+
+
+# The door's device pickers, with the name a person knows each one by. The relay
+# must be none of the others: a light or lamp that is really the door relay
+# would press the door every time the light logic switched it.
+DEVICE_FIELDS = (
+    ("bottomContactId",    "bottom contact"),
+    ("topContactId",       "top contact"),
+    ("presenceSensorId",   "presence sensor"),
+    ("garageLightId",      "garage light"),
+    ("luxSensorId",        "light-level sensor"),
+    ("hallLampId",         "signal lamp"),
+    ("conservatoryId",     "second lamp"),
+    ("restoreReferenceId", "restore reference"),
+)
+
+MIN_TRAVEL_SECONDS = 5
+
+
+def _picked(value):
+    """A device picker's value, or "" when nothing is picked."""
+    s = str(value if value is not None else "").strip()
+    return "" if s in ("", "0", "-1") else s
+
+
+def _whole_number(value):
+    """(number, ok) for a textfield: (None, True) when blank."""
+    s = str(value if value is not None else "").strip()
+    if s == "":
+        return None, True
+    try:
+        return int(s), True
+    except ValueError:
+        return None, False
+
+
+def validate_door_config(values):
+    """Check a door's settings. Returns {field id: plain-English error}.
+
+    Blank numbers are fine: they fall back to the shipped defaults. Until
+    1.13.1 nothing was checked, so a travel time of 0 made every journey look
+    stuck, and the door relay could be picked as the garage light.
+    """
+    values = values or {}
+    errors = {}
+
+    relay = _picked(values.get("relayId"))
+    if relay:
+        for key, name in DEVICE_FIELDS:
+            if _picked(values.get(key)) == relay:
+                errors[key] = (f"This is the door relay. Pick a different device for the "
+                               f"{name}, or the door would be pressed whenever it is switched.")
+
+    bottom = _picked(values.get("bottomContactId"))
+    top    = _picked(values.get("topContactId"))
+    if bottom and top and bottom == top and "topContactId" not in errors:
+        errors["topContactId"] = ("The top and bottom contacts must be two different sensors, "
+                                  "one at each end of the door's travel.")
+
+    travel, ok = _whole_number(values.get("travelTimeoutSeconds"))
+    if not ok or (travel is not None and travel < MIN_TRAVEL_SECONDS):
+        errors["travelTimeoutSeconds"] = (
+            f"Enter a whole number of seconds, {MIN_TRAVEL_SECONDS} or more. A smaller "
+            f"figure makes every journey look stuck.")
+
+    first, ok_first = _whole_number(values.get("firstAlertMinutes"))
+    if not ok_first or (first is not None and first < 1):
+        errors["firstAlertMinutes"] = ("Enter a whole number of minutes, 1 or more. "
+                                       "0 would raise the alarm every time the door opens.")
+
+    escalate, ok_esc = _whole_number(values.get("escalateAfterMinutes"))
+    if not ok_esc:
+        errors["escalateAfterMinutes"] = "Enter a whole number of minutes."
+    elif escalate is not None and ok_first:
+        start = first if first is not None else DEFAULTS["firstAlertMinutes"]
+        if escalate < start:
+            errors["escalateAfterMinutes"] = (
+                f"The alarm cannot become urgent before it first goes off. Enter "
+                f"{start} minutes or more.")
+
+    return errors
 
 
 def describe(state, open_minutes=None, away=False, night=False, direction=NO_DIRECTION):

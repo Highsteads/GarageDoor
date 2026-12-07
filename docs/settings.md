@@ -25,7 +25,7 @@ Open these by double-clicking the door device. Each device box lists every devic
 | Setting | What it does |
 |---|---|
 | **Bottom contact (made = door closed)** | The sensor that sees the door when it is fully closed. |
-| **Top contact (made = door open)** | The sensor that sees the door when it is fully open. |
+| **Top contact (made = door open)** | The sensor that sees the door when it is fully open. It must be a different sensor from the bottom one. |
 
 Both are needed. Until they are picked, the Event Log says the door is not configured yet, and the door shows **Unknown**.
 
@@ -33,17 +33,17 @@ Both are needed. Until they are picked, the Event Log says the door is not confi
 
 | Setting | What it does |
 |---|---|
-| **Door relay (momentary)** | The relay that presses your opener's button. Without one the door can be watched but not worked. |
+| **Door relay (momentary)** | The relay that presses your opener's button. Without one the door can be watched but not worked. It must not also be picked as a sensor, the garage light or a lamp, or the door would be pressed whenever that one was switched, so the settings will not save if it is. |
 | **Pulse length (ms)** | How long the relay stays on for each press, in thousandths of a second. 1000, one second, to start with. A blank box or 0 means one second, and anything over 10000 is cut to ten seconds, because an opener wants a press, not a held button. |
-| **Travel timeout (s) — longer than this and it is stuck** | How many seconds the door may spend between the two ends before it counts as stuck. 30 to start with. Set it a little longer than your door takes to open or close. |
+| **Travel timeout (s) — longer than this and it is stuck** | How many seconds the door may spend between the two ends before it counts as stuck. 30 to start with. Set it a little longer than your door takes to open or close. It must be at least 5. |
 | **Ignore repeat operations within (s)** | How many seconds after one press another is ignored, so a double tap on a button does not stop the door half-way. 5 to start with. 0 lets every press through. |
 
 ### The alarm
 
 | Setting | What it does |
 |---|---|
-| **First alert after (minutes)** | How long the door can be open before the alarm goes to level 1. 15 to start with. |
-| **Escalate to urgent after (minutes)** | How long the door can be open before the alarm goes to level 2, urgent. 45 to start with. |
+| **First alert after (minutes)** | How long the door can be open before the alarm goes to level 1. 15 to start with. It must be at least 1. |
+| **Escalate to urgent after (minutes)** | How long the door can be open before the alarm goes to level 2, urgent. 45 to start with. It cannot be less than the first alert time. |
 | **Repeat the alert every (minutes, 0 = once)** | How often the alert is repeated while the door stays open. 15 to start with. At 0 it is only repeated when it becomes more urgent. |
 | **"Away" variable name (blank to ignore)** | The name of an Indigo variable that is **true** when nobody is home. **Away** to start with. The plugin finds it by name, so deleting and recreating the variable does not break anything. If the variable is missing or is not true or false, the Event Log says so once and the plugin treats it as false. |
 | **Urgent straight away when nobody is home** | Ticked to start with. While the away variable is true, the alarm is urgent as soon as the door leaves the closed position. |

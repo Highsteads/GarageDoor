@@ -17,8 +17,11 @@ The two contact sensors are **position sensors**. Each one only says whether the
 - both see the door — **Unknown**, because that cannot happen, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
 - either sensor has no reading at all — **Unknown**
 - either sensor is switched off in Indigo, marked as in error by its plugin, or reported offline — **Unknown**, with **Sensors healthy** false and **Sensor problem** naming the sensor, and the plugin logs a warning and runs your **Garage Door Sensor Fault** triggers
+- the plugin that owns either sensor has been stopped for three minutes — **Unknown** in the same way, because a stopped plugin leaves its sensors' last readings in place and marks nothing wrong. A plugin restart takes a few seconds, so the three minutes stop every restart turning the door Unknown
 
 A sensor that has never reported is not taken as either answer. Nor is a sensor its plugin has lost: Zigbee2MQTT Bridge, for one, marks a sensor offline and leaves its last reading in place, so a garage that went off the network used to stay **Closed**. The door is only called closed or open when both sensors have said so and both are working.
+
+When the sensors come back and the door is at the same end it was at before they dropped out, the plugin says so in the Event Log and leaves it at that. Nothing has moved, so no **Opened** or **Closed** trigger runs, **Last opened** and **Last closed** keep their times, and the garage light and second lamp are left alone. The signal lamp, which showed blue while the position was unknown, goes back to what it showed before. If the door is at the other end, it really did move, and everything runs as usual.
 
 The plugin hears straight away when either sensor changes, and it also checks every door once a second, which is how it notices a door that has been moving too long or open too long.
 
@@ -34,6 +37,8 @@ The alarm starts counting when the door leaves the closed position, and stops th
 
 "Nobody is home" and "it is dark" come from two Indigo variables you name in the door's settings. The plugin reads each one by name and treats it as true only when its value is the word **true**. If nobody is home, the alarm goes straight to urgent as soon as the door leaves the closed position. You can switch off either of these in the door's settings.
 
+A door whose sensors drop out while it is closed has not been seen to move, so it waits for the first alert time before the alarm counts it. After that, an Unknown door alarms like an open one, worded "Garage door position is unknown", because nobody can see it is shut.
+
 Each time it raises an alert, the plugin writes a warning to the Event Log, such as "Garage door is open (for 15 minutes)", with "Nobody is home." or "It is dark." added when they apply. It also runs your **Garage Door Left Open** triggers at level 1, or your **Garage Door Still Open (urgent)** triggers at level 2. It raises an alert:
 
 - as soon as the door reaches level 1 or level 2,
@@ -42,7 +47,7 @@ Each time it raises an alert, the plugin writes a warning to the Event Log, such
 
 If the plugin restarts while the door is open, it carries on counting from when the door was really opened, and does not send an alert again that it had already sent. It goes by the time it saved before stopping, as long as it stopped less than half an hour earlier. Otherwise it goes by when the bottom sensor last changed, which can only make the count shorter, never longer.
 
-The plugin does not send notifications itself. Hang a Pushover message, an email or anything else you like off those two triggers.
+The plugin does not send notifications itself. Hang a Pushover message, an email or anything else you like off those two triggers. If no trigger is set up for them, nothing is sent at all, and a door left open shows only as a warning in the Event Log.
 
 The alarm runs in Shadow Mode too.
 
@@ -57,7 +62,7 @@ If you tick **Only light it if somebody is actually in there**, the presence sen
 
 If you have no light-level sensor, the plugin judges "dark" by the variable you named in **"Dark" variable name**: the light comes on when it is **true** and stays off when it is **false**. If there is no such variable, the light comes on whenever the door opens, and if you named one the plugin cannot find, the Event Log says so once each time the plugin starts.
 
-If you have picked a light-level sensor or a presence sensor and it has stopped giving a reading, the plugin leaves the light as it is rather than guess.
+If you have picked a light-level sensor or a presence sensor and it has stopped giving a reading, the plugin leaves the light as it is rather than guess. It does the same while the door shows **Unknown**, so a sensor dropping out after dark does not switch the light on.
 
 The plugin checks the light every second, but only sends a command when its answer changes, so if you switch the light by hand it stays as you left it until the door or the light level changes the answer.
 
@@ -91,4 +96,6 @@ The variable has to exist already. The plugin does not create it.
 
 ## When the plugin starts
 
-When the plugin starts, it reads both sensors and sets the door's state without running any triggers, because nothing has actually happened. It does set the HomeKit variable to match the door, and, unless Shadow Mode is on, the lamps and the garage light too.
+When the plugin starts, it reads both sensors and sets the door's state without running any triggers, because nothing has actually happened. It sets the HomeKit variable to match the door, but leaves the lamps and the garage light as they are, so a light somebody switched on by hand stays on. They follow the door again the next time it moves.
+
+If the door relay reads on as the plugin starts, the Event Log says so. The plugin sends nothing to it, because a press it was not asked for is the one thing it must never do, so check the relay yourself.

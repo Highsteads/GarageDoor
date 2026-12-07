@@ -2,7 +2,7 @@
 
 **One Indigo device that knows where your garage door is, and tells you when it has been left open.**
 
-**Version:** 1.13 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
+**Version:** 1.13.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
 
 **[Read the full guide](https://highsteads.github.io/GarageDoor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -14,7 +14,7 @@ This plugin gives [Indigo](https://www.indigodomo.com) one device for your garag
 
 - **Knows where the door is** — closed, opening, open, closing, stuck part-way or unknown — from a contact sensor at each end of its travel. Anything else in Indigo that wants to know can ask this one device.
 - **Raises the alarm when the door is left open,** after 15 minutes to start with, and marks it urgent when nobody is home, when it is dark, when the door is stuck or when it has been open for 45 minutes. It repeats until the door is shut.
-- **Runs your triggers** when the door opens, closes, starts opening or closing, is left open, is still open, is stuck, or its sensors disagree, so you choose what happens — a notification, a light, anything else.
+- **Runs your triggers** when the door opens, closes, starts opening or closing, is left open, is still open, is stuck, or its sensors disagree, so you choose what happens — a notification, a light, anything else. The plugin sends no notifications of its own, so unless a trigger listens for **Left Open** or **Still Open**, a door left open shows only as a warning in the Event Log.
 - **Opens, closes and toggles the door** from actions, control pages, schedules and triggers, by pressing the opener's relay for one second. A second press within five seconds is ignored.
 - **Switches the garage light** on when the door opens and it is dark, and off when it closes.
 - **Colours a lamp in the house** blue while the door moves and red while it is open, and puts it back as the house had it when the door closes.
@@ -49,6 +49,8 @@ I wrote it because six different scripts and pages in my Indigo system each work
 The [full guide](https://highsteads.github.io/GarageDoor/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.13.1** — A sensor dropping out on a door that has not moved no longer counts as the door moving, so there is no false Door Closed when it comes back, the garage light is left alone, and a shut door waits the first alert time before the alarm counts it. A sensor whose own plugin has stopped no longer counts either. Open and Close will not press a door stuck part-way, a door whose sensors' plugin is stopped, or one still waiting to move from a press a few seconds before. A stuck door runs Door Stuck without Still Open as well. Starting the plugin no longer switches off a garage light put on by hand, the door's settings are checked when you save them, and the Event Log says so if the door relay reads on at start (nothing is sent to it).
 
 **v1.13** — Starting the plugin, or Indigo, no longer changes the hall and conservatory lamps. The lamps now change only when the door does. Before, every start set them as if the door had just shut, which could switch them off, and logged two errors if the plugin started before the lamps' own plugin.
 

@@ -92,7 +92,7 @@ def test_open_while_already_opening_does_not_press_again(plugin):
     _set_contacts(ind, False, False)            # door now travelling up
     p._evaluate(door.id)
     assert door.states["doorState"] == "opening"
-    p.doors[door.id]["last_pulse_at"] -= 10     # 10 s later: past the window
+    p._last_pulse[door.id] -= 10     # 10 s later: past the window
     p.actionOpenDoor(_act(door))
     assert len(_relay_presses(ind)) == 1
 
@@ -106,7 +106,7 @@ def test_close_while_already_closing_does_not_press_again(plugin):
     _set_contacts(ind, False, False)            # travelling down
     p._evaluate(door.id)
     assert door.states["doorState"] == "closing"
-    p.doors[door.id]["last_pulse_at"] -= 10
+    p._last_pulse[door.id] -= 10
     p.actionCloseDoor(_act(door))
     assert len(_relay_presses(ind)) == 1
 
@@ -125,7 +125,7 @@ def test_shadow_mode_blocks_every_kind_of_press(plugin):
     p.startup()                                  # fixture default: shadow on
     p.deviceStartComm(door)
     for fn in (p.actionOpenDoor, p.actionCloseDoor, p.actionToggleDoor, p.actionPulseRelay):
-        p.doors[door.id]["last_pulse_at"] = 0.0
+        p._last_pulse.pop(door.id, None)
         fn(_act(door))
     assert _relay_presses(ind) == []
 
@@ -187,7 +187,10 @@ def test_an_unknown_door_still_alarms_when_left(plugin):
     p.doors[door.id]["left_closed_at"] = time.time() - 16 * 60
     p._evaluate(door.id)
     fired = [c[1] for c in ind.commands if c[0] == "trigger"]
-    assert "doorLeftOpen" in fired or "doorStillOpen" in fired
+    # Somebody home, daylight, 16 minutes: the first alert, not the urgent one.
+    # Until 1.13.1 this accepted either, so a wrong escalation passed.
+    assert fired == ["doorLeftOpen"]
+    assert door.states["alertLevel"] == 1
 
 
 def test_an_event_scoped_to_another_door_does_not_fire(plugin):
@@ -343,7 +346,7 @@ def test_a_relay_that_will_not_switch_on_is_not_counted_as_a_press(plugin):
 
     ind.device.turnOn = dead_on
     assert p._pulse(door, "test") is False
-    assert p.doors[door.id]["last_pulse_at"] == 0.0
+    assert door.id not in p._last_pulse
     assert p.doors[door.id]["press_check"] is None
     assert ("off", 103) in ind.commands          # still told to let go
 
@@ -358,7 +361,7 @@ def test_a_press_whose_release_fails_twice_still_counts(plugin):
 
     ind.device.turnOff = dead_off
     assert p._pulse(door, "test") is True        # the press itself happened
-    assert p.doors[door.id]["last_pulse_at"] > 0
+    assert p._last_pulse[door.id] > 0
     assert door.states["lastOperatedBy"] == "test"
 
 

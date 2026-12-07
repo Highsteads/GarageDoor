@@ -29,7 +29,7 @@ The door took longer than the travel timeout to get from one end to the other. L
 - If the Event Log has a line marked `[shadow]` saying the plugin would have pulsed the relay, Shadow Mode is on. The [Shadow Mode](shadow-mode.md) page explains when and how to turn it off.
 - If it says **ignoring a repeat operation**, two presses came closer together than **Ignore repeat operations within (s)**, five seconds to start with, and the second was ignored on purpose.
 - If it says **already open, nothing to do** or **already closed, nothing to do**, the plugin believes the door is already there. Check the door device shows the right position.
-- If it says **not asked to open** or **not asked to close**, the door shows **Unknown**, so the plugin will not guess which way a press would send it. Sort out the sensors first, or use **Toggle** to press the button anyway.
+- If it says **not asked to open** or **not asked to close**, the plugin will not guess which way a press would send the door. The rest of the line says why: the door shows **Unknown**, it has stopped part-way, or the plugin that owns a sensor is not running. Sort that out first, or use **Toggle** to press the button anyway. If it says the button was pressed a few seconds ago, the first press has not moved the door yet, and the plugin waits up to 15 seconds before it will press again.
 - If it says **no relay configured**, pick the relay in the door's settings.
 - If it says **relay pulse failed**, the relay device could not be switched. Check the relay works from Indigo on its own.
 

@@ -7,6 +7,22 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.13.1 — 7 December 2026
+
+Fixes from a full review of the plugin, mostly about sensors that drop out and presses that could send the door the wrong way.
+
+- **A sensor dropping out is not the door moving.** If the contact sensors lost touch and came back with the door at the same end, the plugin used to run your **Garage Door Closed** or **Opened** triggers, write a new **Last closed** or **Last opened** time and reset the lamps, for a door nobody had touched. It now says in the Event Log that the door is as it was and leaves it there. The signal lamp, blue while the position was unknown, goes back to what it showed before, and the second lamp is left alone.
+- **The garage light stays as it is while the door is Unknown.** Before, a sensor dropping out after dark switched it on for as long as the sensors were gone.
+- **A shut door whose sensors drop out gets the first alert time before the alarm counts it.** Before, with nobody home, the urgent **Still Open** trigger ran on the first second of a sensor outage, on a door that had not moved. After the first alert time an Unknown door still raises the alarm, because nobody can see it is shut.
+- **A sensor whose own plugin has stopped no longer counts.** A stopped plugin marks nothing wrong and leaves its sensors on their last readings, so the door went on showing its last position as fact. After three minutes stopped (long enough for a plugin restart to pass unnoticed) the door shows **Unknown** and **Sensor problem** says why. **Open** and **Close** refuse straight away while that plugin is stopped. **Toggle** still presses the button.
+- **Open and Close do not press a door stuck part-way.** A press then could send it either way, so they now refuse and point you at **Toggle**.
+- **Open and Close do not press twice for one request.** If a press made less than 15 seconds earlier has not yet moved the door, a second Open or Close does nothing. Before, only the five-second repeat window stood in the way, so a retry six seconds later could press again and stop the door part-way.
+- **A stuck door runs one trigger, not two.** **Garage Door Stuck Part-Way** used to be joined by **Still Open (urgent)** in the same second. Still Open now waits for the next repeat if the door stays stuck, and the alarm's Event Log line says which way a moving door was going.
+- **Starting the plugin leaves the garage light alone.** Every start, and every save of the door's settings, used to switch off a garage light somebody had put on by hand with the door shut. The light now follows the door again the next time it moves. Turning Shadow Mode off leaves a light that is already right alone.
+- **The repeat-press window holds through a device restart,** and a start can no longer be mistaken for the door moving if the plugin's once-a-second check gets there first.
+- **A press cut short by the plugin stopping says so,** instead of an odd "first release failed" line. If the door relay reads on as the plugin starts, the Event Log says so. Nothing is sent to it, because a press nobody asked for is the one thing the plugin must never do.
+- **The door's settings are checked when you save them.** The door relay cannot also be a sensor, the garage light or a lamp, the two contacts must be different sensors, the travel timeout must be at least 5 seconds, the first alert at least 1 minute, and the escalation no sooner than the first alert. Each problem is named on its own box.
+
 ## 1.13 — 3 December 2026
 
 - **Starting the plugin leaves the lamps alone.** When the plugin started, or Indigo did, it set the hall and conservatory lamps as if the door had just shut. With the reference lamp off, that switched both lamps off every time, and if the plugin started before the plugin that runs the lamps, the Event Log showed two "device plugin ... not running" errors. The lamps now change only when the door does.

@@ -20,9 +20,9 @@ The device list shows one of these:
 | **Opening** / **Closing** | Neither sensor sees the door, and the plugin knows which end it left. |
 | **Moving** | Neither sensor sees the door and the plugin does not know which way it is going (it started part-way through a trip). |
 | **Stuck** | Neither sensor has seen the door for longer than the travel timeout, 30 seconds to start with. It stays **Stuck** until a sensor sees the door again. |
-| **Unknown** | One of the sensors has no reading, is switched off, is marked as in error or offline by its plugin, or both sensors say the door is at their end, which cannot be true. |
+| **Unknown** | One of the sensors has no reading, is switched off, is marked as in error or offline by its plugin, belongs to a plugin that has been stopped for three minutes, or both sensors say the door is at their end, which cannot be true. |
 
-Only **Closed** counts as shut. **Unknown** is never taken as closed, so the alarm, the light and the lamps treat it as a door that may be open.
+Only **Closed** counts as shut. **Unknown** is never taken as closed, so the alarm treats it as a door that may be open, after the first alert time if the door was closed when its sensors dropped out. The garage light is left as it is while the door is Unknown.
 
 ## What else it shows
 

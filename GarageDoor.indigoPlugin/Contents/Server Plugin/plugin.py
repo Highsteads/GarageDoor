@@ -5,8 +5,24 @@
 #              how long it has been open, the alarm when it is left that way,
 #              and the light that follows whoever walked in.
 # Author:      CliveS & Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5
-# Date:        03-12-2026
-# Version:     1.13
+# Date:        07-12-2026
+# Version:     1.13.1
+#
+# v1.13.1 (07-12-2026, Claude Opus 5.5): fixes from the December deep review.
+# A sensor outage on a door that has not moved is no longer handled as the
+# door moving: when the sensors come back to the same end there is no Door
+# Closed or Opened event, no new time stamp and no lamp change beyond putting
+# the signal lamp back, the garage light is left alone while the position is
+# unknown, and a door last seen shut waits the first-alert minutes before an
+# outage can raise the alarm. A contact whose own plugin has been stopped for
+# three minutes is no reading, and Open and Close refuse at once while it is
+# stopped. Open and Close refuse a door stuck part-way, and a press still
+# waiting to move the door. A stuck door fires Door Stuck only, not Still Open
+# as well. Starting the plugin no longer switches the garage light, the first
+# look after a start can no longer be taken by the tick thread, and the
+# repeat-press window survives a device restart. A press cut short by the
+# plugin stopping says so, a relay that reads on at start is warned about
+# (nothing is sent to it), and the door's settings are checked when saved.
 #
 # v1.13 (03-12-2026, Claude Opus 5.5): starting the plugin no longer drives the
 # hall and conservatory lamps. The first look after a start counted as the door
@@ -99,6 +115,13 @@ import garage_logic as G
 PLUGIN_ID = "com.clives.indigoplugin.garagedoor"
 
 TICK_SECONDS = 1.0          # fine enough to time travel, cheap enough to ignore
+PLUGIN_CHECK_SECONDS = 5    # how long one "is that plugin running" answer is reused
+# How long a contact's own plugin must stay stopped before its frozen reading
+# stops counting. A plugin restart takes seconds, and Woad starts Garage Door
+# before the Zigbee bridge; without a grace every restart would flip the door
+# to unknown, HomeKit to open and the hall lamp blue. Open and Close do not
+# wait for it: they refuse the moment the plugin is seen stopped.
+PLUGIN_DOWN_GRACE_SECONDS = 180
 LIGHT_RETRY_SECONDS = 60    # how soon a light command that raised is tried again
 HOMEKIT_RETRY_SECONDS = 60  # how soon a HomeKit variable write that raised is tried again
 
@@ -146,6 +169,14 @@ class Plugin(indigo.PluginBase):
         # takes it and then calls _evaluate.
         self._lock = threading.RLock()
         self._queued = None         # events waiting to fire, while _lock is held
+        # When each door's relay was last pressed. Kept apart from self.doors,
+        # which deviceStopComm clears, so the repeat-press window still holds
+        # across a device restart (1.13.1). The single owner of that time.
+        self._last_pulse = {}
+        # "Is that plugin running" answers: plugin id -> (checked at, True,
+        # False or None), and when each plugin was first seen stopped.
+        self._plugin_seen = {}
+        self._plugin_down_since = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -208,9 +239,35 @@ class Plugin(indigo.PluginBase):
         except Exception as e:
             self.logger.debug(f"Could not refresh the state list: {e}")
         props = dict(dev.pluginProps)
+        # The door's entry and its first look happen in one hold of the lock.
+        # Until 1.13.1 the lock was let go between them, and a tick that slipped
+        # into the gap took the first look as a real change: a false Door Closed
+        # or Opened, the lamps driven, and the open-since time lost. Events from
+        # the first look still fire after the lock is let go.
         with self._lock:
             self._start_door(dev, props)
-        self._evaluate(dev.id, initial=True)
+            queued = self._evaluate_held(dev.id, initial=True)
+        self._fire_all(queued)
+        self._warn_relay_on(dev, props)
+
+    def _warn_relay_on(self, dev, props):
+        """Say so if the door relay reads on as the door starts. Send NOTHING.
+
+        A host killed mid-press could leave a relay held on, and an opener
+        whose relay has no auto-off of its own would then be held pressed. But
+        a command at start is the plugin acting with nobody asking, and on a
+        one-button opener that is the one thing it must never do, so this only
+        tells the person who can look at it.
+        """
+        relay_id = props.get("relayId")
+        if not relay_id:
+            return
+        if G.as_reed(self._state_of(relay_id, "onState")) is True:
+            self.logger.warning(
+                f"{dev.name}: the door relay (device {relay_id}) reads on as the plugin "
+                f"starts. It may have been left on when the plugin last stopped. Nothing "
+                f"has been sent to it. Check the relay, and switch it off yourself if it "
+                f"is still on.")
 
     def _start_door(self, dev, props):
         """Runtime state and contact index for one door. Called under _lock."""
@@ -222,10 +279,10 @@ class Plugin(indigo.PluginBase):
             "last_settled": None,       # the end it was last seen at, closed or open
             "last_level": G.ALERT_NONE,
             "last_notified_min": None,
-            "last_pulse_at": 0.0,
             "operated_by": "",
             "light_want": None,         # last light command that actually went
             "light_mode": None,         # shadow flag when light_want was set
+            "moved_since_start": False, # a real door change seen since this start
             "light_fail_at": None,      # when a light command last raised
             "problem": None,            # what is wrong with the sensors, "" = nothing
             "hk_written": None,         # last HomeKit value that actually went
@@ -332,14 +389,48 @@ class Plugin(indigo.PluginBase):
         except (AttributeError, TypeError, ValueError, OverflowError, OSError):
             return None
 
-    @staticmethod
-    def _contact(dev_id, label):
+    def _plugin_running(self, plugin_id, fresh=False):
+        """Is another plugin running? True, False, or None when it cannot be told.
+
+        None (cannot judge) for no plugin id, our own id, a plugin id the server
+        does not know, or a lookup that raised: refusing on those would leave
+        the door unknown for good over something that is not an outage. The
+        answer is reused for PLUGIN_CHECK_SECONDS unless fresh is asked for.
+        Also keeps the time each plugin was first seen stopped.
+        """
+        if not plugin_id or plugin_id == self.pluginId:
+            return None
+        now = time.time()
+        seen = self._plugin_seen.get(plugin_id)
+        if seen and not fresh and (now - seen[0]) < PLUGIN_CHECK_SECONDS:
+            running = seen[1]
+        else:
+            try:
+                info = indigo.server.getPlugin(plugin_id)
+                running = bool(info.isRunning()) if info.isInstalled() else None
+            except Exception as e:
+                self.logger.debug(f"Could not tell whether {plugin_id} is running: {e}")
+                running = None
+            self._plugin_seen[plugin_id] = (now, running)
+        if running is False:
+            self._plugin_down_since.setdefault(plugin_id, now)
+        else:
+            self._plugin_down_since.pop(plugin_id, None)
+        return running
+
+    def _contact(self, dev_id, label):
         """One position contact: (value, problem, lastChanged epoch).
 
         problem is None when the reading can be used, otherwise a sentence
         naming the sensor. A contact left blank in the settings is not a
         problem, just not configured yet. Only `contact` is read: it means the
         reed is made, the exact inverse of the device's own onState.
+
+        A contact whose own plugin has been stopped for
+        PLUGIN_DOWN_GRACE_SECONDS is no reading: a stopped plugin marks nothing
+        in error, so its last value reads exactly like a live one. Until
+        1.13.1 a stopped Zigbee bridge left the door on its last position, as
+        fact, for as long as the bridge was down.
         """
         if not dev_id:
             return None, None, None
@@ -349,9 +440,15 @@ class Plugin(indigo.PluginBase):
             return None, f"the {label} sensor (device {dev_id}) does not exist", None
         try:
             states = d.states
+            owner = getattr(d, "pluginId", "") or ""
+            running = self._plugin_running(owner)
+            down_since = self._plugin_down_since.get(owner)
+            long_down = (running is False and down_since is not None
+                         and (time.time() - down_since) >= PLUGIN_DOWN_GRACE_SECONDS)
             why = G.contact_problem(enabled=getattr(d, "enabled", True),
                                     error_state=getattr(d, "errorState", ""),
-                                    availability=states.get("availability"))
+                                    availability=states.get("availability"),
+                                    plugin_running=not long_down)
             changed = Plugin._epoch(getattr(d, "lastChanged", None))
             if why:
                 return None, f"the {label} sensor '{d.name}' {why}", changed
@@ -402,6 +499,22 @@ class Plugin(indigo.PluginBase):
         items.sort(key=lambda x: x[1].lower())
         return [("", "- none -")] + items
 
+    def validateDeviceConfigUi(self, valuesDict, typeId, devId):
+        """Refuse settings that would make the door misbehave.
+
+        The door relay picked as a light or lamp would press the door whenever
+        the light logic switched it, and a travel time of 0 made every journey
+        stuck. Nothing was checked until 1.13.1. The rules live in
+        garage_logic.validate_door_config, where they are tested.
+        """
+        errors = G.validate_door_config(valuesDict)
+        if not errors:
+            return True, valuesDict
+        errors_dict = getattr(indigo, "Dict", dict)()
+        for key, text in errors.items():
+            errors_dict[key] = text
+        return False, valuesDict, errors_dict
+
     def getDoorList(self, _filter="", _values_dict=None, _type_id="", _target_id=0):
         """This plugin's own door devices, for scoping an event to one door."""
         items = [(str(d.id), d.name) for d in indigo.devices.iter("self.garageDoor")]
@@ -422,17 +535,29 @@ class Plugin(indigo.PluginBase):
         on this lock.
         """
         with self._lock:
-            outer = self._queued is None            # not a nested call
-            if outer:
-                self._queued = []
-            try:
-                self._evaluate_locked(dev_id, initial)
-            finally:
-                if outer:
-                    queued, self._queued = self._queued, None
+            queued = self._evaluate_held(dev_id, initial)
+        self._fire_all(queued)
+
+    def _evaluate_held(self, dev_id, initial=False):
+        """Evaluate one door. The caller holds _lock.
+
+        Returns the events to fire once the caller has let go of the lock, or
+        an empty list for a nested call, whose events the outer call fires.
+        """
+        outer = self._queued is None                # not a nested call
         if outer:
-            for event_id, dev in queued:
-                self._fire(event_id, dev)
+            self._queued = []
+        queued = []
+        try:
+            self._evaluate_locked(dev_id, initial)
+        finally:
+            if outer:
+                queued, self._queued = self._queued, None
+        return queued
+
+    def _fire_all(self, queued):
+        for event_id, dev in queued:
+            self._fire(event_id, dev)
 
     def _queue_event(self, event_id, dev):
         """Fire an event once the evaluation that raised it has let go of _lock."""
@@ -451,6 +576,10 @@ class Plugin(indigo.PluginBase):
             return
         props = st["props"]
         now = time.time()
+        # The first look at a door is the first look, whoever takes it. Until
+        # 1.13.1 only the caller decided, so a tick that got there before
+        # deviceStartComm's own pass handled the start as a real change.
+        initial = initial or st["state"] is None
 
         bottom, b_prob, b_changed = self._contact(props.get("bottomContactId"), "bottom contact")
         top,    t_prob, _         = self._contact(props.get("topContactId"), "top contact")
@@ -474,7 +603,23 @@ class Plugin(indigo.PluginBase):
             st["last_settled"] = state
 
         # --- transitions -------------------------------------------------
+        stuck_announced = False
         if state != previous:
+            # Where an unknown spell began. Coming back from one to the same end
+            # it started at (or to the first end seen since the plugin started)
+            # is not the door moving: nobody saw it move, and until 1.13.1 every
+            # Zigbee outage on a shut door ended with a false Door Closed event, a
+            # new lastClosed time and the lamps reset.
+            if state == G.UNKNOWN:
+                st["unknown_from"] = previous
+            back_unchanged = (previous == G.UNKNOWN and state in (G.CLOSED, G.OPEN)
+                              and st.get("unknown_from") in (None, state))
+            outage_hall = st.pop("outage_hall", False) if previous == G.UNKNOWN else False
+            if previous == G.UNKNOWN:
+                unknown_from = st.pop("unknown_from", None)
+            else:
+                unknown_from = None
+
             # Only real travel starts the travel clock. Until v1.12 Unknown
             # started it too, so after a sensor outage Travel time recorded
             # the length of the outage, and a door seen part-way when the
@@ -498,7 +643,19 @@ class Plugin(indigo.PluginBase):
                 else:
                     st["left_closed_at"] = now
 
-            if not initial:
+            if back_unchanged and not initial:
+                tail = (", as it was before its position was lost"
+                        if unknown_from == state else "")
+                self.logger.info(f"{dev.name}: {G.describe(state)}{tail}")
+                # The signal lamp went blue for the outage. Put it back for the
+                # end the door is at, and leave the second lamp alone: it was
+                # never touched for the outage.
+                if outage_hall:
+                    self._apply_lamps(dev, state, props, only_if_different=True,
+                                      hall_only=True)
+            elif not initial:
+                if state != G.UNKNOWN:
+                    st["moved_since_start"] = True
                 if state == G.OPEN:
                     self._set(dev, "lastOpened", self._stamp())
                     self._queue_event(EV_OPENED, dev)
@@ -514,16 +671,18 @@ class Plugin(indigo.PluginBase):
                 elif state == G.STUCK:
                     self.logger.warning(f"{dev.name}: stuck part-way")
                     self._queue_event(EV_STUCK, dev)
+                    stuck_announced = True
                 self.logger.info(f"{dev.name}: {G.describe(state, direction=direction)}")
 
-            # The lamps announce a change of door, and the plugin starting is not
-            # one. Until 1.13 the first look after a start drove them as if the
-            # door had just shut, so every start switched the hall and
-            # conservatory lamps to match a door nobody had touched, and a start
-            # that came before the Zigbee bridge's logged two "device plugin ...
-            # not running" errors.
-            if not initial:
-                self._apply_lamps(dev, state, props)
+                # The lamps announce a change of door, and the plugin starting is
+                # not one. Until 1.13 the first look after a start drove them as if
+                # the door had just shut, so every start switched the hall and
+                # conservatory lamps to match a door nobody had touched, and a
+                # start that came before the Zigbee bridge's logged two "device
+                # plugin ... not running" errors.
+                sent = self._apply_lamps(dev, state, props)
+                if state == G.UNKNOWN:
+                    st["outage_hall"] = bool(sent)
         elif lamps_mode_changed:
             # No door change to ride on, so a change of Shadow Mode would leave
             # the lamps as they were until the door next moved.
@@ -571,16 +730,24 @@ class Plugin(indigo.PluginBase):
                                  "darkness will not make the alarm urgent")
         level, notify = G.alarm_decision(
             state, open_min, away, night, props,
-            last_level=st["last_level"], last_notified_minutes=st["last_notified_min"])
+            last_level=st["last_level"], last_notified_minutes=st["last_notified_min"],
+            unknown_after_closed=(state == G.UNKNOWN and st.get("unknown_from") == G.CLOSED))
         self._set(dev, "alertLevel", level)
 
         if notify:
             st["last_level"] = level
             st["last_notified_min"] = open_min
             self._set(dev, "lastAlertSent", self._stamp(now))
-            msg = G.describe(state, open_min, away, night)
-            self.logger.warning(f"{dev.name}: {msg}")
-            self._queue_event(EV_STILL_OPEN if level == G.ALERT_URGENT else EV_LEFT_OPEN, dev)
+            if stuck_announced:
+                # Door Stuck has just said this. Until 1.13.1 the same tick fired
+                # Still Open as well, so one jam raised two events. The repeat
+                # interval still brings Still Open round if it stays stuck.
+                pass
+            else:
+                msg = G.describe(state, open_min, away, night, direction=direction)
+                self.logger.warning(f"{dev.name}: {msg}")
+                self._queue_event(EV_STILL_OPEN if level == G.ALERT_URGENT else EV_LEFT_OPEN,
+                                  dev)
         elif level != st["last_level"] and level == G.ALERT_NONE:
             st["last_level"] = level
         if st["last_notified_min"] is None:
@@ -748,15 +915,30 @@ class Plugin(indigo.PluginBase):
         if st is None:
             st = {}
         shadow = self._shadow_mode()
+        if st.get("light_mode") is None and not st.get("moved_since_start"):
+            # The first opinion since the door started, and the door has not
+            # moved since: note it, send nothing. The plugin starting is not the
+            # door changing, and until 1.13.1 every start (and every save of the
+            # door's settings) switched off a garage light somebody had put on
+            # by hand with the door shut.
+            st["light_mode"] = shadow
+            st["light_want"] = want
+            return
+        reconcile = False
         if st.get("light_mode") != shadow:
             st["light_mode"] = shadow               # mode changed: reconcile
             st["light_want"] = None
+            reconcile = True
         if st.get("light_want") == want:
             return                                  # already done, do not repeat
         word = "on" if want else "off"
         if shadow:
             st["light_want"] = want                 # in shadow, "done" = said so
             self.logger.debug(f"[shadow] would turn the garage light {word}")
+            return
+        if reconcile and G.as_reed(self._state_of(light_id, "onState")) is want:
+            st["light_want"] = want                 # already right: nothing to send
+            st["light_fail_at"] = None
             return
         failed_at = st.get("light_fail_at")
         if failed_at is not None and (time.time() - failed_at) < LIGHT_RETRY_SECONDS:
@@ -776,7 +958,7 @@ class Plugin(indigo.PluginBase):
         st["light_fail_at"] = None
         st["light_want"] = want
 
-    def _apply_lamps(self, dev, state, props, only_if_different=False):
+    def _apply_lamps(self, dev, state, props, only_if_different=False, hall_only=False):
         """Drive the house lamps that announce the door.
 
         Ported from Garage_Door_Controller.py so the scripts can retire. Every
@@ -785,11 +967,15 @@ class Plugin(indigo.PluginBase):
 
         only_if_different is the reconcile after Shadow Mode changes: a lamp
         already showing what it should is left alone, so nothing flashes.
+        hall_only puts the signal lamp right and leaves the second lamp alone
+        (the end of a sensor outage, 1.13.1).
+
+        Returns True when a signal lamp command went.
         """
         hall_id = props.get("hallLampId")
-        cons_id = props.get("conservatoryId")
+        cons_id = None if hall_only else props.get("conservatoryId")
         if not hall_id and not cons_id:
-            return
+            return False
 
         # Three cases, not two. No reference configured is a shut door with
         # nothing to restore to, so lamps off. A reference that reads is its own
@@ -816,8 +1002,9 @@ class Plugin(indigo.PluginBase):
 
         if self._shadow_mode():
             self.logger.debug(f"[shadow] would set lamps: {plan}")
-            return
+            return False
 
+        hall_sent = False
         want = plan.get("hall")
         if hall_id and want:
             try:
@@ -825,6 +1012,7 @@ class Plugin(indigo.PluginBase):
                 if want == G.HALL_OFF:
                     if not (only_if_different and self._lamp_is_off(lamp)):
                         indigo.device.turnOff(lamp)
+                        hall_sent = True
                 else:
                     key = {G.HALL_MOVING: "hallColourMoving",
                            G.HALL_OPEN:   "hallColourOpen",
@@ -839,6 +1027,7 @@ class Plugin(indigo.PluginBase):
                             except (TypeError, ValueError):
                                 pass
                         indigo.dimmer.setColorLevels(lamp, **kw)
+                        hall_sent = True
                         indigo.dimmer.setBrightness(lamp, 100)
             except Exception as e:
                 self.logger.error(f"Hall lamp: {e}")
@@ -847,10 +1036,11 @@ class Plugin(indigo.PluginBase):
         if cons_id and want_c is not None:
             try:
                 if only_if_different and self._state_of(cons_id, "onState") is want_c:
-                    return
+                    return hall_sent
                 indigo.device.turnOn(int(cons_id)) if want_c else indigo.device.turnOff(int(cons_id))
             except Exception as e:
                 self.logger.error(f"Conservatory lamp: {e}")
+        return hall_sent
 
     @staticmethod
     def _lamp_is_off(lamp):
@@ -940,7 +1130,10 @@ class Plugin(indigo.PluginBase):
         now = time.time()
 
         debounce = G.debounce_seconds(props)
-        if st and debounce and (now - st["last_pulse_at"]) < debounce:
+        # Checked whatever self.doors holds: until 1.13.1 the window lived on
+        # the door's runtime entry, so a press made while the device was
+        # restarting (no entry) was never guarded.
+        if debounce and (now - self._last_pulse.get(dev.id, 0.0)) < debounce:
             self.logger.warning(f"{dev.name}: ignoring a repeat operation within "
                                 f"{debounce}s of the last one")
             return False
@@ -971,9 +1164,10 @@ class Plugin(indigo.PluginBase):
         # Until v1.12 this was recorded only after a clean release, so a press
         # whose turnOff raised was never counted: the repeat-press guard let
         # an immediate retry press again, and a second press reverses the door.
+        with self._lock:
+            self._last_pulse[dev.id] = now
         if st:
             with self._lock:                        # the tick reads these
-                st["last_pulse_at"] = now
                 st["operated_by"] = reason
                 # Only a door at one end can prove it moved: its end sensor
                 # lets go. A press mid-travel may just stop it, which looks
@@ -986,6 +1180,20 @@ class Plugin(indigo.PluginBase):
         try:
             self.sleep(pulse_s)
             indigo.device.turnOff(int(relay_id))
+        except self.StopThread:
+            # Indigo is stopping the plugin: sleep() raises at once, so the
+            # press was cut short. Until 1.13.1 this fell into the branch below
+            # and logged "the first release failed (None)".
+            try:
+                indigo.device.turnOff(int(relay_id))
+                self.logger.warning(f"{dev.name}: pressed the door button ({reason}) as the "
+                                    f"plugin was stopping, so the press was cut short and "
+                                    f"may not have moved the door")
+            except Exception as e2:
+                self.logger.error(f"{dev.name}: pressed the door button ({reason}) as the "
+                                  f"plugin was stopping, and could not release the relay. "
+                                  f"It may still be on. Check it now. ({e2})")
+            return True
         except Exception as e:
             try:
                 indigo.device.turnOff(int(relay_id))   # never leave it energised
@@ -1015,7 +1223,11 @@ class Plugin(indigo.PluginBase):
         if st.get("state") == G.OPEN:
             self.logger.info(f"{dev.name}: already open, nothing to do")
             return                                    # idempotent, per the spec
+        if self._refuse_pending(dev, st, "open"):
+            return
         if self._refuse_unknown(dev, st, "open"):
+            return
+        if self._refuse_stale_contacts(dev, st, "open"):
             return
         if self._refuse_moving(dev, st, G.OPENING):
             return
@@ -1029,7 +1241,11 @@ class Plugin(indigo.PluginBase):
         if st.get("state") == G.CLOSED:
             self.logger.info(f"{dev.name}: already closed, nothing to do")
             return
+        if self._refuse_pending(dev, st, "close"):
+            return
         if self._refuse_unknown(dev, st, "close"):
+            return
+        if self._refuse_stale_contacts(dev, st, "close"):
             return
         if self._refuse_moving(dev, st, G.CLOSING):
             return
@@ -1049,8 +1265,53 @@ class Plugin(indigo.PluginBase):
                             "Use Toggle if you mean to press the button anyway.")
         return True
 
+    def _refuse_pending(self, dev, st, verb):
+        """Open and Close do not press again while the last press is still due
+        to move the door.
+
+        A press from an end is given PRESS_CONFIRM_SECONDS to show the door
+        leaving that end. Until 1.13.1 only the 5-second repeat window stood in
+        the way, so an Open retried 6 seconds later, with the first press still
+        queued behind a slow relay plugin, could press twice and stop the door
+        part-way. After the wait, Did Not Move is reported and a retry is free.
+        """
+        check = st.get("press_check")
+        if not check:
+            return False
+        waited = time.time() - check["at"]
+        if waited >= G.PRESS_CONFIRM_SECONDS:
+            return False
+        self.logger.info(f"{dev.name}: not asked to {verb} again. The button was pressed "
+                         f"{int(waited)} seconds ago and the door has not left its end yet.")
+        return True
+
+    def _refuse_stale_contacts(self, dev, st, verb):
+        """Open and Close do nothing while a contact's own plugin is stopped.
+
+        A stopped plugin leaves its contacts on their last values with no
+        error, so "already closed" or "open it" would be judged from a reading
+        that may be out of date: a door worked by hand meanwhile would then
+        move the opposite way. Checked afresh, with no grace: refusing a press
+        costs nothing, and Toggle is still there.
+        """
+        props = st.get("props") or {}
+        for key, label in (("bottomContactId", "bottom contact"),
+                           ("topContactId", "top contact")):
+            try:
+                d = indigo.devices[int(props.get(key) or 0)]
+            except (KeyError, ValueError, TypeError):
+                continue                    # a missing contact makes the door unknown
+            if self._plugin_running(getattr(d, "pluginId", "") or "", fresh=True) is False:
+                self.logger.warning(f"{dev.name}: not asked to {verb}. The {label} sensor "
+                                    f"'{d.name}' belongs to a plugin that is not running, so "
+                                    f"the door's last position cannot be trusted. Use Toggle "
+                                    f"if you mean to press the button anyway.")
+                return True
+        return False
+
     def _refuse_moving(self, dev, st, want):
-        """Open and Close do nothing to a door already travelling that way.
+        """Open and Close do nothing to a door already travelling that way, or
+        to one stopped part-way.
 
         The opener has one button, and a press on a moving door stops or
         reverses it — so "open" sent twice (HomeKit retrying, two triggers)
@@ -1058,11 +1319,21 @@ class Plugin(indigo.PluginBase):
         window had passed. A door moving with no known direction (the plugin
         started mid-travel) is refused too: the press could do either. A
         door heading the OTHER way is still pressed, as before.
+
+        A STUCK door is refused whatever way it was last going (1.13.1). It has
+        stopped part-way, so the next press could send it either way, and a
+        stop or reversal from the wall button or a safety beam is invisible to
+        the plugin. Until 1.13.1 Open and Close always pressed it.
         """
+        verb = "open" if want == G.OPENING else "close"
+        if st.get("state") == G.STUCK:
+            self.logger.warning(f"{dev.name}: not asked to {verb}. The door has stopped "
+                                f"part-way, and a press could send it either way. Use Toggle "
+                                f"if you mean to press the button anyway.")
+            return True
         if st.get("state") != G.MOVING:
             return False
         direction = G.door_direction(G.MOVING, st.get("last_settled"))
-        verb = "open" if want == G.OPENING else "close"
         if direction == want:
             self.logger.info(f"{dev.name}: already {want}, nothing to do")
             return True
