@@ -41,7 +41,7 @@ There is no **Stuck** and no top contact. A door that stops part-way reads **Ope
 
 ## Closing with a warning
 
-If the door has a pre-close warning, a close made by **Close Garage Door**, or by **Toggle Garage Door** on an open door, goes in three steps: the action group runs, the plugin waits, and then it looks at the door again. It presses the button only if the door is still open. A door somebody shut, or one that is closing or opening, is left alone, because a press on a moving door stops or reverses it. The action does not wait: it comes back at once and the plugin presses the button itself when the time is up. A second close during the wait does nothing, and **Open Garage Door**, saving the door's settings or stopping the plugin cancels it.
+If the door has a pre-close warning, a close made by **Close Garage Door**, or by **Toggle Garage Door** on an open door, goes in three steps: the action group runs, the plugin waits, and then it looks at the door again. It presses the button only if the door is still open. A door somebody shut, or one that is closing or opening, is left alone, because a press on a moving door stops or reverses it. So is a door that was shut or moved at any point during the wait, and a Close while the door is opening is refused. The action does not wait: it comes back at once and the plugin presses the button itself when the time is up. A second close during the wait does nothing, and **Open Garage Door**, saving the door's settings or stopping the plugin cancels it.
 
 ## The open-door alarm
 

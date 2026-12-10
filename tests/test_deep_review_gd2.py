@@ -89,11 +89,21 @@ def _said(p):
 
 
 class _Clock:
+    """The wall clock and the monotonic clock, moved together by advance().
+
+    step() moves the wall clock alone, as a change of the Mac's time does.
+    """
     def __init__(self, monkeypatch, plugin_mod):
         self.t = time.time()
+        self.m = 1000.0
         monkeypatch.setattr(plugin_mod.time, "time", lambda: self.t)
+        monkeypatch.setattr(plugin_mod.time, "monotonic", lambda: self.m)
 
     def advance(self, seconds):
+        self.t += seconds
+        self.m += seconds
+
+    def step(self, seconds):
         self.t += seconds
 
 

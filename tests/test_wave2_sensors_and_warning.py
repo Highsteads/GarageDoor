@@ -847,8 +847,11 @@ def test_a_close_a_little_late_is_still_pressed(plugin, monkeypatch):
     assert ("on", 103) in ind.commands
 
 
-def test_a_clock_put_back_during_the_wait_drops_the_close(plugin, monkeypatch):
-    """Otherwise the close would be pressed an hour after it was asked for."""
+@pytest.mark.parametrize("step", [-3600, 3600])
+def test_a_change_of_the_clock_neither_shortens_nor_stretches_the_wait(plugin, monkeypatch, step):
+    """The wait is on the monotonic clock (1.14.0). Until then the Mac's clock
+    put back an hour dropped the close, and put forward would have pressed it
+    at once, before the warning had run its time."""
     p, ind, door, mod = plugin
     clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseWaitSeconds="5")
@@ -858,13 +861,34 @@ def test_a_clock_put_back_during_the_wait_drops_the_close(plugin, monkeypatch):
     said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
-    clock.advance(-3600)
+    clock.step(step)                                    # the time of day changes, nothing else
     _tick(p, door)
-    assert p._pending_close == {}
-    assert any("did not end when it should have" in m for m in said["warning"])
-    clock.advance(3605)
+    assert ("on", 103) not in ind.commands, "not pressed before the wait is up"
+    assert door.id in p._pending_close
+    clock.advance(4.9)
     _tick(p, door)
     assert ("on", 103) not in ind.commands
+    clock.advance(0.2)
+    _tick(p, door)
+    assert ("on", 103) in ind.commands, "pressed when the 5 s are up"
+    assert not any("did not end when it should have" in m for m in said["warning"])
+
+
+def test_a_tick_held_up_past_the_wait_still_drops_the_close(plugin, monkeypatch):
+    """The Mac asleep, or the tick held up: long past due is not pressed."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="5")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    clock.advance(5 + mod.PRE_CLOSE_LATE_SECONDS + 1)
+    _tick(p, door)
+    assert ("on", 103) not in ind.commands and p._pending_close == {}
+    assert any("did not end when it should have" in m for m in said["warning"])
 
 
 def test_the_door_is_not_pressed_if_somebody_closed_it_during_the_wait(plugin, monkeypatch):
