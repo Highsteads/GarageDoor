@@ -11,7 +11,7 @@ The device is not a switch, so it has no on and off, and Indigo's **All Off** an
 
 ## Where the door is
 
-The device list shows one of these:
+The device list shows one of these. With one sensor instead of two, see [One sensor](#one-sensor) below.
 
 | Shown as | What it means |
 |---|---|
@@ -31,6 +31,7 @@ These are the names you see when you build a trigger or a control page.
 | Shown as | What it means |
 |---|---|
 | **Door state** | Closed, Opening, Open, Closing, Moving, Stuck or Unknown, as above. |
+| **Position source** | **sensors** when the door has two contacts. **sensor** when it has one and the state is what that sensor sees. **timer** when a one-sensor door is shown as **Open** because it has been off the closed end for the travel time, so it is worked out, not seen. |
 | **Direction of travel** | **opening** or **closing** while the door is between its two ends, worked out from the end it was last seen at, and **none** otherwise. A page or trigger that opens mid-trip can use it to say which way the door is going. |
 | **Is fully open** | True only when the door is fully open, and false while it is moving, stuck or unknown, so false does not mean shut. Use **Door state** if you need to tell those apart. Shown as **Is open** before 1.13.2. |
 | **Minutes open** | How many whole minutes since the door last left the closed position, and 0 when it is closed. If the plugin restarts while the door is open, the count carries on from when the door was opened. |
@@ -45,6 +46,19 @@ These are the names you see when you build a trigger or a control page.
 | **Last operated by** | What last pressed the relay through the plugin. It shows the note you typed into the action, or, if you left the note blank, **action:open**, **action:close**, **action:toggle** or **action:pulse**. It only changes when the relay is really pressed, so not in Shadow Mode. |
 
 Door state also gives you a true-or-false condition for each position, such as whether the door is closed, which makes trigger conditions easy to set up.
+
+## One sensor
+
+A door can have a single sensor instead of two, chosen in the door's **Sensors** setting: one contact at the closed end, or one tilt sensor on the door. Then:
+
+| Shown as | What it means |
+|---|---|
+| **Closed** | The sensor sees the door at the closed end. |
+| **Opening** (or **Moving**, if the plugin did not see the door shut) | The sensor has let go and the door has been off the closed end for less than the travel time you set. |
+| **Open** | It has been off the closed end for the travel time or longer. This is worked out from the clock. |
+| **Unknown** | The sensor has no reading, is off, in error or offline, or its plugin has been stopped for three minutes. |
+
+There is no **Stuck**, because nothing sees the far end. A door that stops part-way reads **Open**, and the left-open alarm raises it after the usual time. Closing is not seen until the door reaches the sensor, so the door reads **Open** until it is shut. **Position source** says **timer** while it is shown as open this way. One-sensor doors are built from the documents and are not yet proven on a real door.
 
 ## More than one door
 

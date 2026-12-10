@@ -26,6 +26,21 @@ When the sensors come back and the door is at the same end it was at before they
 
 The plugin hears straight away when either sensor changes, and it also checks every door once a second, which is how it notices a door that has been moving too long or open too long.
 
+### With one sensor
+
+A door with one sensor (a contact at the closed end, or a tilt sensor) is read differently, because nothing sees the far end:
+
+- the sensor sees the door at the closed end, or the tilt sensor says it is upright — **Closed**
+- it lets go — **Opening**, or **Moving** if the plugin did not see the door shut
+- it has been off the closed end for the **seconds to run from closed to fully open** you set — **Open**. This comes from the clock, and **Position source** says **timer** while it applies
+- no reading, or the sensor is off, in error, offline or its plugin stopped — **Unknown**, as with two contacts
+
+There is no **Stuck** and no top contact. A door that stops part-way reads **Open** and the left-open alarm covers it. If the plugin starts with the door off the closed end, it shows **Open** straight away, not **Moving**, because there is nothing to say when it left. These one-sensor readings are built from the documents and not yet proven on a real door.
+
+## Closing with a warning
+
+If the door has a pre-close warning, a close made by **Close Garage Door**, or by **Toggle Garage Door** on an open door, goes in three steps: the action group runs, the plugin waits, and then it looks at the door again. It presses the button only if the door is still as it was. A door somebody shut, or one already closing, is left alone, because a second press stops or reverses a moving door.
+
 ## The open-door alarm
 
 The alarm starts counting when the door leaves the closed position, and stops the moment it is closed again. It has three levels:

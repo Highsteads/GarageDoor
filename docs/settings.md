@@ -24,10 +24,14 @@ Open these by double-clicking the door device. Each device box lists every devic
 
 | Setting | What it does |
 |---|---|
-| **Bottom contact (made = door closed)** | The sensor that sees the door when it is fully closed. |
-| **Top contact (made = door open)** | The sensor that sees the door when it is fully open. It must be a different sensor from the bottom one. |
+| **Sensors** | **Two contacts, one at each end of the travel** (the default, and how every door worked before 1.14), **One contact, at the closed end**, or **One tilt sensor on the door**. The other settings in this box change to suit. |
+| **Bottom contact (made = door closed), or the one sensor** | The sensor that sees the door when it is fully closed. With one sensor, this is the one you pick. |
+| **Top contact (made = door open)** | The sensor that sees the door when it is fully open. It must be a different sensor from the bottom one. Shown only for two contacts, and ignored otherwise. |
+| **One sensor: seconds to run from closed to fully open** | Shown for the one-sensor choices. 20 to start with, 5 to 300. Once the door has been off the closed end this long, it is shown as **Open**. Set it a little longer than your door takes to open. |
 
-Both are needed. Until they are picked, the Event Log says the door is not configured yet, and the door shows **Unknown**.
+With two contacts, both are needed. Until they are picked, the Event Log says the door is not configured yet, and the door shows **Unknown**. With one sensor, only that one is needed.
+
+A tilt sensor is read from its **contact** state (made means closed) or, if it has none, its **tilt** or **tilted** state, where true means the door has swung away from upright. The [Your garage door](devices.md#one-sensor) page says what a one-sensor door can and cannot tell you. The one-sensor choices are built from the documents and not yet proven on a real door.
 
 ### The relay
 
@@ -38,6 +42,15 @@ Both are needed. Until they are picked, the Event Log says the door is not confi
 | **Travel timeout (s) — longer than this and it is stuck** | How many seconds the door may spend between the two ends before it counts as stuck. 30 to start with. Set it a little longer than your door takes to open or close. It must be at least 5. |
 | **Ignore repeat operations within (s)** | How many seconds after one press another is ignored, so a double tap on a button does not stop the door half-way. 5 to start with. 0 lets every press through. |
 | **Report a contact not heard from for (hours, 0 = never)** | How many hours a contact sensor may go without being heard from before the plugin reports it, by its **lastSeen** state. 17 to start with. The door's position is not changed by it. A sensor with no lastSeen state, which is most that are not Zigbee, is never reported. 0 turns the check off. |
+
+### The pre-close warning
+
+| Setting | What it does |
+|---|---|
+| **Run this action group before closing** | An action group to run before the door is closed by **Close Garage Door**, or by **Toggle Garage Door** when the door is open. Use it for a sounder, a siren or a flashing lamp, so anyone under the door notices. **- none -** to start with. |
+| **Then wait (seconds, 0 to 60)** | How long to wait after the group has run before the button is pressed. 0 to start with. A wait with no action group is a plain delay, and a group with no wait presses straight after it. |
+
+Leave both alone and a close presses the button at once, as it always did. After the wait the plugin looks at the door again, and does not press if it has changed: shut by somebody else, started closing, or lost its sensors. If the action group cannot be run (it has been deleted, say), the door is not closed and the Event Log says so, because the warning is what you asked for. **Pulse Relay** still presses the button. In Shadow Mode nothing runs and nothing waits. A script or tool that calls Close waits for the whole time, so keep the wait short. This is built from the documents and not yet proven with a real sounder.
 
 ### The alarm
 

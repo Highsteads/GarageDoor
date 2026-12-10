@@ -2,7 +2,7 @@
 
 **One Indigo device that knows where your garage door is, and tells you when it has been left open.**
 
-**Version:** 1.13.4 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
+**Version:** 1.14.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later
 
 **[Read the full guide](https://highsteads.github.io/GarageDoor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -12,10 +12,11 @@
 
 This plugin gives [Indigo](https://www.indigodomo.com) one device for your garage door. It uses the contact sensors and relay you already have in Indigo, so there is no account, no internet service and nothing else to install.
 
-- **Knows where the door is** — closed, opening, open, closing, stuck part-way or unknown — from a contact sensor at each end of its travel. Anything else in Indigo that wants to know can ask this one device.
+- **Knows where the door is** — closed, opening, open, closing, stuck part-way or unknown — from a contact sensor at each end of its travel, or from one sensor if that is all your door has (see below). Anything else in Indigo that wants to know can ask this one device.
 - **Raises the alarm when the door is left open,** after 15 minutes to start with, and marks it urgent when nobody is home, when it is dark, when the door is stuck or when it has been open for 45 minutes. It repeats until the door is shut.
 - **Runs your triggers** when the door opens, closes, starts opening or closing, is left open, is still open, is stuck, or its sensors disagree, so you choose what happens — a notification, a light, anything else. The plugin sends no notifications of its own, so unless a trigger listens for **Left Open** or **Still Open**, a door left open shows only as a warning in the Event Log.
 - **Opens, closes and toggles the door** from actions, control pages, schedules and triggers, by pressing the opener's relay for one second. A second press within five seconds is ignored.
+- **Can warn before it closes the door.** Name an action group (a sounder or a lamp) and a wait in seconds, and a close from a phone, a script or a trigger runs the group, waits, and only then presses the button, unless the door has changed in the meantime. Off until you set it.
 - **Switches the garage light** on when the door opens and it is dark, and off when it closes.
 - **Colours a lamp in the house** blue while the door moves and red while it is open, and puts it back as the house had it when the door closes.
 - **Keeps a variable up to date for HomeKit,** with on meaning closed to start with, as the HomeKitLink-Siri plugin expects.
@@ -27,11 +28,22 @@ I wrote it because six different scripts and pages in my Indigo system each work
 
 | You need | For |
 |---|---|
-| **Two contact sensors** on the door, one at the bottom of its travel and one at the top, each with a **contact** state in Indigo | Knowing where the door is |
+| **Two contact sensors** on the door, one at the bottom of its travel and one at the top, each with a **contact** state in Indigo. Or **one** contact at the closed end, or **one tilt sensor** on the door | Knowing where the door is |
 | **The relay that works your opener,** as an Indigo device | Opening and closing the door |
 | A presence sensor, the garage light and a light-level sensor (optional) | The garage light |
 | A colour lamp, a second lamp and a reference lamp (optional) | Showing the door in the house |
 | Indigo variables that are true when nobody is home and when it is dark (optional) | Making the alarm urgent |
+
+## What has been proven
+
+| Part | Status |
+|---|---|
+| Two contacts and a relay, the alarm, the light, the lamps, the HomeKit variable | Proven here, on the author's own door |
+| One contact at the closed end | Built from the documents, not yet proven |
+| One tilt sensor on the door | Built from the documents, not yet proven |
+| The pre-close warning (an action group, then a wait) | Built from the documents, not yet proven |
+
+With one sensor the door reads **Closed** from the sensor and **Open** from a travel time you set, so it can tell you it is open but cannot see a door that stops part-way: that reads **Open**, and the left-open alarm is what catches it. The **Position source** state says whether a reading was seen (**sensors** or **sensor**) or worked out (**timer**). If you try one of these, a report on the [issues page](https://github.com/Highsteads/GarageDoor/issues) saying whether it worked is welcome. The plugin logs one line, once a run, asking for that.
 
 ## Installing
 
@@ -49,6 +61,8 @@ I wrote it because six different scripts and pages in my Indigo system each work
 The [full guide](https://highsteads.github.io/GarageDoor/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.14.0** — Two new choices. A door can now have **one** sensor instead of two: a contact at the closed end, or a tilt sensor on the door. It reads Closed from the sensor and Open once it has been off the closed end for the travel time you give, and a new **Position source** state says which readings were seen and which were worked out. And a close can now give a warning first: pick an action group (a sounder or a lamp) and a wait, and a remote close runs the group, waits, and presses the button only if the door has not changed meanwhile. Both are off until you set them, so a door that is working now carries on exactly as before. Both are built from the documents and not yet proven on a real door.
 
 **v1.13.4** — Last travel time no longer counts the time a door sat stuck. A door that jammed and then closed an hour later used to record that hour as its travel time. It now keeps the previous figure, so the number still means one full trip.
 

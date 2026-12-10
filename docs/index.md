@@ -5,7 +5,7 @@ nav_order: 1
 
 # Garage Door for Indigo
 
-This plugin gives [Indigo](https://www.indigodomo.com) one device for your garage door, which knows where the door really is — closed, open, moving, stuck part-way, or unknown — how long it has been open, and when it has been left that way long enough to tell you. Everything it needs is already in your Indigo system: two contact sensors on the door, the relay that works the opener, and, if you want them, a few other devices and variables. There is no account, no internet service and nothing else to install.
+This plugin gives [Indigo](https://www.indigodomo.com) one device for your garage door, which knows where the door really is — closed, open, moving, stuck part-way, or unknown — how long it has been open, and when it has been left that way long enough to tell you. Everything it needs is already in your Indigo system: two contact sensors on the door (or one, if that is all you have), the relay that works the opener, and, if you want them, a few other devices and variables. There is no account, no internet service and nothing else to install.
 
 I wrote it because six different scripts and pages in my Indigo system each worked out for themselves whether the garage was open, and they did not all do it the same way. Now they all ask this one device.
 

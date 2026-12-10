@@ -5,8 +5,17 @@
 #              how long it has been open, the alarm when it is left that way,
 #              and the light that follows whoever walked in.
 # Author:      CliveS & Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5
-# Date:        07-12-2026
-# Version:     1.13.4
+# Date:        10-12-2026
+# Version:     1.14.0
+#
+# v1.14.0 (10-12-2026, Claude Sonnet 5.5): sensor choices and a pre-close
+# warning. A door may now have one closed-end contact or one tilt sensor
+# instead of two contacts (Sensors setting): it reads Closed from the sensor
+# and Open from a travel time, and the new Position source state says which.
+# A remote Close (and a Toggle that would close) can run an action group and
+# wait before it presses the button, and gives way if the door has changed
+# in the meantime. Both are off until set, so an existing door behaves as it
+# did. Built from the documents, not yet proven on a real door.
 #
 # v1.13.4 (07-12-2026, Claude Sonnet 5.5): Last travel time ignores a run that
 # went stuck. The time a jammed door sat stuck is not travel, so a run that
@@ -215,6 +224,8 @@ class Plugin(indigo.PluginBase):
         # Until 1.13.2 a fault in the one-second tick logged a bare ERROR line
         # every second, with no traceback to diagnose it by.
         self._failing = {}
+        # (door id, kind) of the "not yet proven" notes already logged this run.
+        self._noted = set()
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -287,6 +298,35 @@ class Plugin(indigo.PluginBase):
             queued = self._evaluate_held(dev.id, initial=True)
         self._fire_all(queued)
         self._warn_relay_on(dev, props)
+        self._note_unproven(dev, props)
+
+    def _note_unproven(self, dev, props):
+        """One INFO line, once per run, for a setting nobody has proven yet.
+
+        The one-sensor arrangements and the pre-close warning are built from
+        sensor and rival-plugin documents. This house has a two-contact door,
+        so nothing here has run on a real one-sensor door.
+        """
+        if G.is_single(props):
+            kind = "a tilt sensor" if G.arrangement(props) == G.ARRANGE_TILT \
+                else "one closed-end contact"
+            self._note_once(dev, "single",
+                            f"this door is set up with {kind}. That arrangement is built "
+                            f"from documents and has not been proven on a real door yet. "
+                            f"If it works, or does not, please report it at "
+                            f"https://github.com/Highsteads/GarageDoor/issues")
+        if G.pre_close_active(props):
+            self._note_once(dev, "preclose",
+                            "the pre-close warning is switched on. It is built from the "
+                            "documents and has not been proven with a real sounder yet. "
+                            "If it works, or does not, please report it at "
+                            "https://github.com/Highsteads/GarageDoor/issues")
+
+    def _note_once(self, dev, kind, message):
+        if (dev.id, kind) in self._noted:
+            return
+        self._noted.add((dev.id, kind))
+        self.logger.info(f"{dev.name}: {message}")
 
     def _warn_relay_on(self, dev, props):
         """Say so if the door relay reads on as the door starts. Send NOTHING.
@@ -336,7 +376,9 @@ class Plugin(indigo.PluginBase):
             },
         }
         # Index the contacts so deviceUpdated is a dict lookup, not a scan.
-        for key in ("bottomContactId", "topContactId"):
+        single = G.is_single(props)
+        contact_keys = ("bottomContactId",) if single else ("bottomContactId", "topContactId")
+        for key in contact_keys:
             try:
                 cid = int(props.get(key) or 0)
             except (TypeError, ValueError):
@@ -344,11 +386,12 @@ class Plugin(indigo.PluginBase):
             if cid:
                 self._watched.setdefault(cid, set()).add(dev.id)
 
-        missing = [k for k in ("bottomContactId", "topContactId") if not props.get(k)]
+        missing = [k for k in contact_keys if not props.get(k)]
         if missing:
             # Awaiting configuration is not a fault — INFO, not ERROR.
+            ask = "the sensor" if single else "the two contact sensors"
             self.logger.info(f"{dev.name}: not configured yet ({', '.join(missing)}) — "
-                             "open its settings and pick the two contact sensors")
+                             f"open its settings and pick {ask}")
 
     def deviceStopComm(self, dev):
         with self._lock:
@@ -477,7 +520,7 @@ class Plugin(indigo.PluginBase):
             self._plugin_down_since.pop(plugin_id, None)
         return running
 
-    def _contact(self, dev_id, label):
+    def _contact(self, dev_id, label, tilt=False):
         """One position contact: (value, problem, lastChanged epoch).
 
         problem is None when the reading can be used, otherwise a sentence
@@ -490,6 +533,10 @@ class Plugin(indigo.PluginBase):
         in error, so its last value reads exactly like a live one. Until
         1.13.1 a stopped Zigbee bridge left the door on its last position, as
         fact, for as long as the bridge was down.
+
+        tilt: the sensor is a tilt sensor on the door. It is read as `contact`
+        (made = closed) when it has one, otherwise from a `tilt` or `tilted`
+        state, which is True once the door has swung away from upright (1.14).
         """
         if not G.picked(dev_id):
             return None, None, None
@@ -511,6 +558,12 @@ class Plugin(indigo.PluginBase):
             changed = Plugin._epoch(getattr(d, "lastChanged", None))
             if why:
                 return None, f"the {label} sensor '{d.name}' {why}", changed
+            if tilt and "contact" not in states:
+                for key in ("tilt", "tilted"):
+                    if key in states:
+                        return G.tilt_closed(states.get(key)), None, changed
+                return None, (f"the {label} sensor '{d.name}' has no 'contact', 'tilt' or "
+                              f"'tilted' state and is not a sensor this plugin can read"), changed
             if "contact" not in states:
                 # Not a position contact at all, such as a sensor with only an
                 # on/off state. Until 1.13.2 the door sat at unknown with
@@ -650,6 +703,18 @@ class Plugin(indigo.PluginBase):
             errors_dict[key] = text
         return False, valuesDict, errors_dict
 
+    @staticmethod
+    def getActionGroupList(_filter="", _values_dict=None, _type_id="", _target_id=0):
+        """Every action group, for the pre-close warning. "0" means none."""
+        items = []
+        for g in indigo.actionGroups:
+            try:
+                items.append((str(g.id), g.name))
+            except Exception:
+                continue
+        items.sort(key=lambda x: x[1].lower())
+        return [(G.NONE_PICKED, "- none -")] + items
+
     def getDoorList(self, _filter="", _values_dict=None, _type_id="", _target_id=0):
         """This plugin's own door devices, for scoping an event to one door."""
         items = [(str(d.id), d.name) for d in indigo.devices.iter("self.garageDoor")]
@@ -741,19 +806,39 @@ class Plugin(indigo.PluginBase):
         # deviceStartComm's own pass handled the start as a real change.
         initial = initial or st["state"] is None
 
-        bottom, b_prob, b_changed = self._contact(props.get("bottomContactId"), "bottom contact")
-        top,    t_prob, _         = self._contact(props.get("topContactId"), "top contact")
+        single = G.is_single(props)
+        if single:
+            tilt = G.arrangement(props) == G.ARRANGE_TILT
+            bottom, b_prob, b_changed = self._contact(
+                props.get("bottomContactId"), "tilt" if tilt else "closed-end", tilt=tilt)
+            top, t_prob = None, None                # one sensor: no top contact
+        else:
+            bottom, b_prob, b_changed = self._contact(props.get("bottomContactId"),
+                                                      "bottom contact")
+            top,    t_prob, _         = self._contact(props.get("topContactId"), "top contact")
 
         moving_for = (now - st["moving_since"]) if st["moving_since"] else 0.0
+        if single and (initial or st["state"] == G.OPEN) and bottom is not None:
+            # The first look at a one-sensor door off its closed end, or a door
+            # already taken to be open and still off it. Nothing says when it
+            # left, and the travel clock is cleared once it is open, so it is
+            # taken to have been there a while: open, not travelling. Without
+            # this the door read "moving" for a journey's length after every
+            # restart, and flipped back to moving every tick once open.
+            moving_for = G.single_travel_seconds(props) + 1.0
         state, healthy, problem = G.assess_door(bottom, top, moving_for, props,
                                                 bottom_problem=b_prob, top_problem=t_prob)
         silence_only = False
         if not problem:
             # A contact not heard from for too long is reported but still
             # read (1.13.2): the door's position is not changed by it.
+            silent_label = (("tilt" if G.arrangement(props) == G.ARRANGE_TILT else "closed-end")
+                            if single else "bottom contact")
             silent = [t for t in (
-                self._contact_silent(props.get("bottomContactId"), "bottom contact", props, now),
-                self._contact_silent(props.get("topContactId"), "top contact", props, now)) if t]
+                self._contact_silent(props.get("bottomContactId"), silent_label, props, now),
+                (None if single else
+                 self._contact_silent(props.get("topContactId"), "top contact", props, now)))
+                if t]
             if silent:
                 healthy, problem = False, " and ".join(silent)
                 silence_only = True
@@ -784,6 +869,7 @@ class Plugin(indigo.PluginBase):
             self._set(dev, "doorState", G.published_state(state, direction), batch=batch)
             self._set(dev, "direction", direction, batch=batch)
             self._set(dev, "isOpen", state == G.OPEN, batch=batch)
+            self._set(dev, "positionSource", G.position_source(state, props), batch=batch)
 
             # --- transitions -------------------------------------------------
             stuck_announced = False
@@ -827,6 +913,7 @@ class Plugin(indigo.PluginBase):
                     # to the same end was recorded too.
                     start_end = st.get("travel_from")
                     if (st["moving_since"] and previous in (G.MOVING, G.STUCK)
+                            and not single           # one sensor: the far end is the timer
                             and not st.get("went_stuck")
                             and start_end in (G.CLOSED, G.OPEN) and start_end != state):
                         self._set(dev, "travelSeconds", int(now - st["moving_since"]),
@@ -1447,7 +1534,12 @@ class Plugin(indigo.PluginBase):
                 # Only a door at one end can prove it moved: its end sensor
                 # lets go. A press mid-travel may just stop it, which looks
                 # the same.
-                if st.get("state") in (G.CLOSED, G.OPEN):
+                # A one-sensor door shown as open is only inferred open: its
+                # leaving that end is not seen, so a press from there cannot
+                # be checked, and the check would blame a door that is still
+                # on its way down.
+                if (st.get("state") in (G.CLOSED, G.OPEN)
+                        and not (G.is_single(props) and st.get("state") == G.OPEN)):
                     st["press_check"] = {"at": time.time(), "from": st["state"],
                                          "reason": reason}
         self._set(dev, "lastOperatedBy", reason)
@@ -1508,23 +1600,93 @@ class Plugin(indigo.PluginBase):
             return
         self._pulse(dev, action.props.get("source") or "action:open")
 
+    def _close_blocked(self, dev, st):
+        """True (and logged) when a Close should not press the button.
+
+        The checks Close has always made, in the order it made them. Run again
+        after the pre-close wait, because the door may have changed meanwhile.
+        """
+        if st.get("state") == G.CLOSED:
+            self.logger.info(f"{dev.name}: already closed, nothing to do")
+            return True
+        return (self._refuse_pending(dev, st, "close")
+                or self._refuse_unknown(dev, st, "close")
+                or self._refuse_stale_contacts(dev, st, "close")
+                or self._refuse_moving(dev, st, G.CLOSING))
+
     def actionCloseDoor(self, action):
         dev = self._door_for(action)
         if not dev:
             return
         st = self.doors.get(dev.id, {})
-        if st.get("state") == G.CLOSED:
-            self.logger.info(f"{dev.name}: already closed, nothing to do")
+        if self._close_blocked(dev, st):
             return
-        if self._refuse_pending(dev, st, "close"):
+        reason = action.props.get("source") or "action:close"
+        if not self._pre_close_warning(dev, st, reason):
             return
-        if self._refuse_unknown(dev, st, "close"):
-            return
-        if self._refuse_stale_contacts(dev, st, "close"):
-            return
-        if self._refuse_moving(dev, st, G.CLOSING):
-            return
-        self._pulse(dev, action.props.get("source") or "action:close")
+        self._pulse(dev, reason)
+
+    def _pre_close_warning(self, dev, st, reason, toggle=False):
+        """Warn, wait, and say whether the close should go ahead (1.14).
+
+        Runs the door's pre-close action group (a sounder or a lamp), then waits
+        its pre-close seconds, so that anyone under a door closed from a phone
+        has a moment to see or hear it. Nothing set means no warning and no
+        wait: True at once.
+
+        The wait is on the action's own thread, so a caller that waits for
+        the action (a script, Claude Bridge) waits too, up to 60 seconds. After
+        it the door is looked at again: if somebody has closed it, or started
+        it moving, or its sensors have gone, the button is NOT pressed, because
+        a press on a moving door stops or reverses it. A warning that cannot
+        run (the group deleted, the call failing) stops the close too, with an
+        error that says so: the warning is what was asked for. Shadow Mode runs
+        nothing and waits for nothing, as it does not press the button.
+
+        toggle: the press is a Toggle from an open door, so what must still be
+        true afterwards is that the door is open.
+        """
+        props = st.get("props") or {}
+        if not G.pre_close_active(props):
+            return True
+        group = G.pre_close_group(props)
+        wait = G.pre_close_wait(props)
+        if self._shadow_mode():
+            self.logger.info(f"[shadow] {dev.name}: would run the pre-close warning "
+                             f"and wait {wait} s before closing ({reason})")
+            return True
+
+        name = ""
+        if group:
+            try:
+                name = indigo.actionGroups[int(group)].name
+                indigo.actionGroup.execute(int(group))
+            except Exception as e:
+                self.logger.error(f"{dev.name}: not closing, because the pre-close warning "
+                                  f"(action group {group}) could not be run: {e}. Fix or clear "
+                                  f"the action group in the door's settings. Pulse Relay still "
+                                  f"presses the button.")
+                return False
+        said = f"ran the warning '{name}'" if name else "no warning group is set"
+        self.logger.info(f"{dev.name}: {said}; closing in {wait} "
+                         f"second{'' if wait == 1 else 's'} ({reason})")
+        if not wait:
+            return True
+        try:
+            self.sleep(wait)
+        except self.StopThread:
+            self.logger.warning(f"{dev.name}: the plugin was stopping, so the door was "
+                                f"not closed after the warning")
+            return False
+        st = self.doors.get(dev.id, {})
+        if toggle:
+            if st.get("state") != G.OPEN:
+                self.logger.warning(f"{dev.name}: not toggled after the warning, because "
+                                    f"the door is no longer open (it reads "
+                                    f"{st.get('state') or 'unknown'}).")
+                return False
+            return True
+        return not self._close_blocked(dev, st)
 
     def _refuse_unknown(self, dev, st, verb):
         """Open and Close do nothing while the position is unknown.
@@ -1570,8 +1732,10 @@ class Plugin(indigo.PluginBase):
         costs nothing, and Toggle is still there.
         """
         props = st.get("props") or {}
-        for key, label in (("bottomContactId", "bottom contact"),
-                           ("topContactId", "top contact")):
+        contacts = (("bottomContactId", "bottom contact"), ("topContactId", "top contact"))
+        if G.is_single(props):
+            contacts = (("bottomContactId", "sensor"),)
+        for key, label in contacts:
             try:
                 d = indigo.devices[int(props.get(key) or 0)]
             except (KeyError, ValueError, TypeError):
@@ -1622,7 +1786,14 @@ class Plugin(indigo.PluginBase):
     def actionToggleDoor(self, action):
         dev = self._door_for(action)
         if dev:
-            self._pulse(dev, action.props.get("source") or "action:toggle")
+            reason = action.props.get("source") or "action:toggle"
+            st = self.doors.get(dev.id, {})
+            # A Toggle from an open door closes it, so it gets the pre-close
+            # warning too. Pulse Relay is the raw press and never does.
+            if (st.get("state") == G.OPEN
+                    and not self._pre_close_warning(dev, st, reason, toggle=True)):
+                return
+            self._pulse(dev, reason)
 
     def actionPulseRelay(self, action):
         dev = self._door_for(action)
@@ -1669,9 +1840,28 @@ class Plugin(indigo.PluginBase):
                 continue
             p = st["props"]
             self.logger.info(f"--- {dev.name} ---")
+            single = G.is_single(p)
+            tilt = G.arrangement(p) == G.ARRANGE_TILT
+            if single:
+                self.logger.info(f"  ----  sensors: one {'tilt sensor' if tilt else 'closed-end contact'}, "
+                                 f"open is worked out from a {G.single_travel_seconds(p)} s travel time")
+            group = G.pre_close_group(p)
+            if group:
+                try:
+                    self.logger.info(f"  PASS  pre-close warning: action group "
+                                     f"'{indigo.actionGroups[int(group)].name}', then wait "
+                                     f"{G.pre_close_wait(p)} s")
+                except (KeyError, ValueError, TypeError):
+                    self.logger.error(f"  FAIL  pre-close warning: action group {group} "
+                                      f"does not exist, so a remote close is refused")
+            elif G.pre_close_wait(p):
+                self.logger.info(f"  PASS  pre-close wait of {G.pre_close_wait(p)} s, "
+                                 f"no action group")
             for label, key, state_key in (
-                    ("bottom contact", "bottomContactId", "contact"),
-                    ("top contact",    "topContactId",    "contact"),
+                    ("closed-end contact" if single and not tilt else
+                     "tilt sensor" if tilt else "bottom contact",
+                     "bottomContactId", None if tilt else "contact"),
+                    (None if single else "top contact", "topContactId", "contact"),
                     ("relay",          "relayId",         None),
                     ("presence",       "presenceSensorId", None),
                     ("lux",            "luxSensorId",     None),
@@ -1679,6 +1869,8 @@ class Plugin(indigo.PluginBase):
                     ("signal lamp",    "hallLampId",      None),
                     ("second lamp",    "conservatoryId",  None),
                     ("restore reference", "restoreReferenceId", "onState")):
+                if label is None:
+                    continue                    # the top contact, on a one-sensor door
                 dev_ref = p.get(key)
                 if not dev_ref:
                     self.logger.info(f"  ----  {label}: not set")
@@ -1708,6 +1900,13 @@ class Plugin(indigo.PluginBase):
                         self.logger.error(f"  FAIL  {label}: {d.name} has no "
                                           f"'{state_key}' state")
                         continue
+                if key == "bottomContactId" and tilt:
+                    have = [k for k in ("contact", "tilt", "tilted") if k in d.states]
+                    if not have:
+                        self.logger.error(f"  FAIL  {label}: {d.name} has none of the states "
+                                          f"contact, tilt or tilted")
+                        continue
+                    extra = f" ({have[0]}={d.states.get(have[0])!r})"
                 self.logger.info(f"  PASS  {label}: {d.name}{extra}")
             for label, key in (("away variable", "awayVariable"),
                                ("night variable", "nightVariable"),

@@ -10,7 +10,7 @@ This takes about ten minutes, and you only do it once.
 ## What you need
 
 - Indigo 2025.2 or later.
-- **Two contact sensors on the door,** one at each end of its travel. The bottom one should see its magnet when the door is fully closed, and the top one when the door is fully open. Each must have a state called **contact** in Indigo, which is on when the magnet is against the sensor. The **Test Garage Door Setup** menu item tells you if a sensor does not have one.
+- **Two contact sensors on the door,** one at each end of its travel. The bottom one should see its magnet when the door is fully closed, and the top one when the door is fully open. Each must have a state called **contact** in Indigo, which is on when the magnet is against the sensor. The **Test Garage Door Setup** menu item tells you if a sensor does not have one. If your door has only one sensor, a contact at the closed end or a tilt sensor on the door, that works too: choose it under **Sensors** in step 3. It cannot see the door reach the top, so it works that out from a travel time, as the [Your garage door](devices.md#one-sensor) page explains. One-sensor doors are not yet proven on a real door.
 - **The relay that works your door opener,** already set up as a device in Indigo. The plugin presses it the way you would press the button on the wall — on for a second, then off — and the opener decides whether the door goes up or down.
 
 These are optional, and you can add them later:
@@ -39,7 +39,7 @@ The [Shadow Mode](shadow-mode.md) page explains how to hand over when you are re
 
 1. In Indigo, choose **New Device**.
 2. Set **Type** to **Garage Door**, and the model to **Garage Door**.
-3. Pick the sensor at the bottom in **Bottom contact (made = door closed)**, and the one at the top in **Top contact (made = door open)**. If you get them the wrong way round, swap them here rather than anywhere else.
+3. Pick the sensor at the bottom in **Bottom contact (made = door closed)**, and the one at the top in **Top contact (made = door open)**. If you get them the wrong way round, swap them here rather than anywhere else. For a one-sensor door, choose **One contact, at the closed end** or **One tilt sensor on the door** in **Sensors** first, and pick the one sensor in the first box.
 4. Pick the opener's relay in **Door relay (momentary)**.
 5. If your variables for "nobody is home" and "it is dark" have other names, type them into **"Away" variable name** and **"Dark" variable name**. Clear a box if you have no such variable.
 6. Add the garage light, lamps and HomeKit variable now if you want them, or leave them blank. Every box is explained on the [Settings](settings.md) page.

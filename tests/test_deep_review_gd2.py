@@ -330,8 +330,8 @@ def test_every_device_picker_is_a_self_list():
     root = ET.parse(os.path.join(SRC, "Devices.xml")).getroot()
     pickers = [f for f in root.iter("Field") if f.get("type") == "menu"
                and f.find("List") is not None
-               and f.find("List").get("method") == "getDeviceList"]
-    assert len(pickers) == 9
+               and f.find("List").get("method") in ("getDeviceList", "getActionGroupList")]
+    assert len(pickers) == 10          # nine devices and, from 1.14, an action group
     for f in pickers:
         assert f.find("List").get("class") == "self", f.get("id")
     import garage_logic as g

@@ -5,8 +5,16 @@
 #              Indigo import — the door's state, when to raise the alarm, when
 #              to light the garage, and what to publish for HomeKit.
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5
-# Date:        07-12-2026
-# Version:     1.6
+# Date:        10-12-2026
+# Version:     1.7
+#
+# v1.7 (10-12-2026): sensor arrangements. A door may have two contacts (as
+# always), one closed-end contact, or one tilt sensor on the door: the single
+# sensor reads the closed end, and "open" is then worked out from a travel
+# time (derive_state_single). position_source() says which kind of evidence a
+# state rests on. pre_close_* read the pre-close warning settings (an action
+# group, then a wait, before a remote Close). validate_door_config() checks
+# the new fields.
 #
 # v1.6 (07-12-2026): contact_silence() says when a contact has not been heard
 # from for silentContactHours (report only, the door's position is not
@@ -82,9 +90,30 @@ DEFAULTS = {
     # Zigbee contact checks in every few hours, so 17 hours allows about four
     # missed check-ins.
     "silentContactHours":       17,
+    # Which sensors the door has: "two" (a contact at each end, the original
+    # arrangement and the default), "closedOnly" (one contact at the closed
+    # end) or "tilt" (one tilt sensor on the door). See ARRANGEMENTS.
+    "sensorArrangement":        "two",
+    # With one sensor, how long the door takes to run from its closed end to
+    # its open end. Once it has been off the closed end this long it is taken
+    # to be open.
+    "singleSensorTravelSeconds": 20,
+    # The pre-close warning: seconds to wait, after the action group has run,
+    # before a remote Close presses the button. 0 and no group = no warning.
+    "preCloseWaitSeconds":      0,
 }
 
 PULSE_MAX_MS = 10000    # a momentary press, never a held button
+
+# ── sensor arrangements ──────────────────────────────────────────────────
+ARRANGE_TWO         = "two"
+ARRANGE_CLOSED_ONLY = "closedOnly"
+ARRANGE_TILT        = "tilt"
+ARRANGEMENTS        = (ARRANGE_TWO, ARRANGE_CLOSED_ONLY, ARRANGE_TILT)
+SINGLE_ARRANGEMENTS = (ARRANGE_CLOSED_ONLY, ARRANGE_TILT)
+
+MAX_SINGLE_TRAVEL_SECONDS = 300
+PRE_CLOSE_MAX_SECONDS     = 60      # the action waits this long at most
 
 # How long after a press from a fully open or fully closed door its end
 # sensor must have let go. A reed parts within a second or two of the door
@@ -196,6 +225,112 @@ def as_reed(value):
     if s in ("false", "0", "no", "off"):
         return False
     return None            # a string we do not recognise is not a reading
+
+
+def arrangement(cfg):
+    """The door's sensor arrangement. Anything unrecognised or blank is "two".
+
+    A door made before 1.14 has no such setting, and must keep reading two
+    contacts exactly as it always did.
+    """
+    raw = str((cfg or {}).get("sensorArrangement") or "").strip()
+    return raw if raw in ARRANGEMENTS else ARRANGE_TWO
+
+
+def is_single(cfg):
+    """True when the door has one sensor (a closed-end contact or a tilt sensor)."""
+    return arrangement(cfg) in SINGLE_ARRANGEMENTS
+
+
+def single_travel_seconds(cfg):
+    """How long a one-sensor door takes to run its full travel, in seconds.
+
+    Below the minimum (or over the maximum) is a mistake, not a setting, and
+    falls back to the default: a time of 1 s would call the door open the
+    moment it left the sensor.
+    """
+    n = cfg_get(cfg, "singleSensorTravelSeconds")
+    if n < MIN_TRAVEL_SECONDS or n > MAX_SINGLE_TRAVEL_SECONDS:
+        return DEFAULTS["singleSensorTravelSeconds"]
+    return n
+
+
+def as_flag(value):
+    """True, False or None for a plain on/off reading, with no numbers but 0 and 1.
+
+    For a tilt sensor's own state. as_reed() would read an angle of 2 degrees
+    as True, and a closed door that has settled a little would then read as
+    tilted, which is the one answer that must not be guessed.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+    return None
+
+
+def tilt_closed(value):
+    """A tilt sensor's reading as "door is at the closed end", or None.
+
+    A tilt sensor on the door reports tilted (True) once the door has swung
+    away from upright, so closed is the opposite. Not a boolean: not a reading.
+    """
+    tilted = as_flag(value)
+    return None if tilted is None else (not tilted)
+
+
+def derive_state_single(sensor, moving_seconds=0.0, cfg=None):
+    """Where a one-sensor door is, from its closed-end sensor and the clock.
+
+    `sensor` is True when the door is at the closed end. Made means CLOSED.
+    Not made means the door has left the closed end: MOVING for the travel
+    time, then OPEN, which is inferred from the time and not seen. A door that
+    stops part-way after that also reads OPEN, so this arrangement has no
+    STUCK, and the left-open alarm is what catches it.
+
+    Returns (state, sensors_healthy). One sensor cannot contradict itself.
+    """
+    closed = as_reed(sensor)
+    if closed is None:
+        return UNKNOWN, True          # silent sensor, not a faulty one
+    if closed:
+        return CLOSED, True
+    if moving_seconds > single_travel_seconds(cfg):
+        return OPEN, True
+    return MOVING, True
+
+
+def position_source(state, cfg=None):
+    """What the door's state rests on: "sensors", "sensor" or "timer".
+
+    "sensors": two contacts, so every settled position is seen. "sensor": one
+    sensor, and the state is what it sees (or no position at all). "timer": a
+    one-sensor door shown as open, which is worked out from the travel time.
+    """
+    if not is_single(cfg):
+        return "sensors"
+    return "timer" if state == OPEN else "sensor"
+
+
+def pre_close_group(cfg):
+    """The action group to run before a remote close, as an id string, or ""."""
+    return _picked((cfg or {}).get("preCloseActionGroupId"))
+
+
+def pre_close_wait(cfg):
+    """Seconds to wait after the warning, 0 to PRE_CLOSE_MAX_SECONDS."""
+    return max(0, min(cfg_get(cfg, "preCloseWaitSeconds"), PRE_CLOSE_MAX_SECONDS))
+
+
+def pre_close_active(cfg):
+    """True when a remote close is to be warned of or delayed."""
+    return bool(pre_close_group(cfg)) or pre_close_wait(cfg) > 0
 
 
 def derive_state(bottom_contact, top_contact, moving_seconds=0.0, cfg=None):
@@ -310,6 +445,12 @@ def assess_door(bottom_contact, top_contact, moving_seconds=0.0, cfg=None,
     always has; two contacts that contradict each other stay unknown and
     unhealthy. `problem` is "" when there is nothing to say.
     """
+    if is_single(cfg):
+        # One sensor: the top contact, if one is still set, plays no part.
+        if bottom_problem:
+            return UNKNOWN, False, bottom_problem
+        state, healthy = derive_state_single(bottom_contact, moving_seconds, cfg)
+        return state, healthy, ""
     problems = [p for p in (bottom_problem, top_problem) if p]
     if problems:
         return UNKNOWN, False, " and ".join(problems)
@@ -641,7 +782,8 @@ MIN_TRAVEL_SECONDS = 5
 
 
 # Every device picker on the door, the relay included.
-PICKER_FIELDS = ("relayId",) + tuple(key for key, _ in DEVICE_FIELDS)
+PICKER_FIELDS = (("relayId",) + tuple(key for key, _ in DEVICE_FIELDS)
+                 + ("preCloseActionGroupId",))
 
 # What a picker holds when nothing is picked. Indigo drops a list item whose
 # value is "", so "- none -" carries "0" (1.13.2); "" and "-1" still mean the
@@ -702,9 +844,15 @@ def validate_door_config(values):
                 errors[key] = (f"This is the door relay. Pick a different device for the "
                                f"{name}, or the door would be pressed whenever it is switched.")
 
+    chosen = str(values.get("sensorArrangement") or "").strip()
+    if chosen and chosen not in ARRANGEMENTS:
+        errors["sensorArrangement"] = "Pick one of the choices in the list."
+    single = arrangement(values) in SINGLE_ARRANGEMENTS
+
     bottom = _picked(values.get("bottomContactId"))
     top    = _picked(values.get("topContactId"))
-    if bottom and top and bottom == top and "topContactId" not in errors:
+    if (not single and bottom and top and bottom == top
+            and "topContactId" not in errors):
         errors["topContactId"] = ("The top and bottom contacts must be two different sensors, "
                                   "one at each end of the door's travel.")
 
@@ -713,6 +861,20 @@ def validate_door_config(values):
         errors["travelTimeoutSeconds"] = (
             f"Enter a whole number of seconds, {MIN_TRAVEL_SECONDS} or more. A smaller "
             f"figure makes every journey look stuck.")
+
+    run, ok_run = _whole_number(values.get("singleSensorTravelSeconds"))
+    if not ok_run or (run is not None and not (
+            MIN_TRAVEL_SECONDS <= run <= MAX_SINGLE_TRAVEL_SECONDS)):
+        errors["singleSensorTravelSeconds"] = (
+            f"Enter a whole number of seconds from {MIN_TRAVEL_SECONDS} to "
+            f"{MAX_SINGLE_TRAVEL_SECONDS}: the time the door takes to run from its "
+            f"closed end to fully open.")
+
+    wait, ok_wait = _whole_number(values.get("preCloseWaitSeconds"))
+    if not ok_wait or (wait is not None and not (0 <= wait <= PRE_CLOSE_MAX_SECONDS)):
+        errors["preCloseWaitSeconds"] = (
+            f"Enter a whole number of seconds from 0 to {PRE_CLOSE_MAX_SECONDS}. "
+            f"0 means the door closes as soon as the warning has run.")
 
     first, ok_first = _whole_number(values.get("firstAlertMinutes"))
     if not ok_first or (first is not None and first < 1):

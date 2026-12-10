@@ -8,16 +8,30 @@
     <Device type="custom" id="garageDoor">
         <Name>Garage Door</Name>
         <ConfigUI>
+            <Field id="sensorArrangement" type="menu" defaultValue="two">
+                <Label>Sensors:</Label>
+                <List>
+                    <Option value="two">Two contacts, one at each end of the travel</Option>
+                    <Option value="closedOnly">One contact, at the closed end</Option>
+                    <Option value="tilt">One tilt sensor on the door</Option>
+                </List>
+            </Field>
             <Field id="lbl_sensors" type="label">
-                <Label>The two contact sensors are POSITION sensors — each reports whether the door is at that end of its travel. Both reeds apart means the door is between them, which is how the plugin knows it is moving.</Label>
+                <Label>Two contacts: each is a POSITION sensor and reports whether the door is at that end of its travel. Both reeds apart means the door is between them, which is how the plugin knows it is moving. With one sensor, the sensor shows when the door is closed, and the door is taken to be open once it has been off the closed end for the travel time below. That is worked out from the clock, not seen, and a door that stops part-way reads as open. One-sensor doors are built from documents and not yet proven on a real door.</Label>
             </Field>
             <Field id="bottomContactId" type="menu">
-                <Label>Bottom contact (made = door closed):</Label>
+                <Label>Bottom contact (made = door closed), or the one sensor:</Label>
                 <List class="self" filter="" method="getDeviceList"/>
             </Field>
-            <Field id="topContactId" type="menu">
+            <Field id="topContactId" type="menu" visibleBindingId="sensorArrangement" visibleBindingValue="two">
                 <Label>Top contact (made = door open):</Label>
                 <List class="self" filter="" method="getDeviceList"/>
+            </Field>
+            <Field id="singleSensorTravelSeconds" type="textfield" defaultValue="20" visibleBindingId="sensorArrangement" visibleBindingValue="closedOnly, tilt">
+                <Label>One sensor: seconds to run from closed to fully open:</Label>
+            </Field>
+            <Field id="lbl_tilt" type="label" visibleBindingId="sensorArrangement" visibleBindingValue="tilt">
+                <Label>A tilt sensor is read from its contact state (made = closed) or, if it has none, its tilt or tilted state (true = the door has swung away from upright).</Label>
             </Field>
 
             <Field id="sep1" type="separator"/>
@@ -36,6 +50,18 @@
             </Field>
             <Field id="silentContactHours" type="textfield" defaultValue="17">
                 <Label>Report a contact not heard from for (hours, 0 = never):</Label>
+            </Field>
+
+            <Field id="sep_preclose" type="separator"/>
+            <Field id="lbl_preclose" type="label">
+                <Label>Optional pre-close warning. When the door is closed from a phone, a script or a trigger, it can first run an action group (a sounder or a lamp), then wait, so that anyone under the door has time to notice. If the door has changed by the end of the wait, it is not pressed. Leave both blank to close at once, as before. Not yet proven with a real sounder.</Label>
+            </Field>
+            <Field id="preCloseActionGroupId" type="menu">
+                <Label>Run this action group before closing:</Label>
+                <List class="self" filter="" method="getActionGroupList"/>
+            </Field>
+            <Field id="preCloseWaitSeconds" type="textfield" defaultValue="0">
+                <Label>Then wait (seconds, 0 to 60):</Label>
             </Field>
 
             <Field id="sep2" type="separator"/>
@@ -148,6 +174,11 @@
                 <ValueType>String</ValueType>
                 <TriggerLabel>Direction of travel</TriggerLabel>
                 <ControlPageLabel>Direction of travel</ControlPageLabel>
+            </State>
+            <State id="positionSource">
+                <ValueType>String</ValueType>
+                <TriggerLabel>Position source (sensors, sensor or timer)</TriggerLabel>
+                <ControlPageLabel>Position source</ControlPageLabel>
             </State>
             <State id="isOpen">
                 <ValueType boolType="TrueFalse">Boolean</ValueType>

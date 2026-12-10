@@ -7,6 +7,18 @@ nav_order: 10
 
 The newest version is at the top.
 
+## 1.14.0 — 10 December 2026
+
+Two new choices, both off until you set them, so a door that works now carries on as it did. Neither has been proven on a real door yet: the house this was written in has two contacts and no sounder.
+
+- **A door can have one sensor.** A new **Sensors** setting on the door offers **Two contacts** (as before), **One contact, at the closed end** and **One tilt sensor on the door**. With one sensor the sensor says when the door is closed. When it lets go the door reads **Opening** (the plugin knows it was shut), and once it has been off the closed end for the new **seconds to run from closed to fully open** (20 to start with, 5 to 300) it reads **Open**. That is worked out from the clock, not seen. The door shows **Closed**, **Opening**/**Moving**, **Open** and **Unknown**, never **Stuck**: a door that stops part-way reads **Open**, and the left-open alarm catches it. **Last travel time** is not written, because the only figure available would be your own setting.
+- **A tilt sensor** is read from its **contact** state (made means closed) or, if it has none, its **tilt** or **tilted** state, where true means the door has swung away from upright. A tilt angle that is not a plain true or false is not a reading and leaves the door **Unknown**.
+- **Position source** is a new state on the door: **sensors** for two contacts, **sensor** when one sensor is what is being read, and **timer** when a one-sensor door is shown as open because of the clock.
+- **A press from a door shown as open is not checked for movement** on a one-sensor door, because the plugin cannot see that door leave the open end and would blame a door still on its way down.
+- **A pre-close warning.** Two new settings on the door, **Run this action group before closing** and **Then wait (seconds, 0 to 60)**. When **Close Garage Door** (or **Toggle Garage Door** on an open door) is used, the plugin runs the group, waits, looks at the door again, and presses the button only if the door is still where it was: if somebody shut it, or it has started closing, or its sensors have gone, it does not press, because a second press stops or reverses a moving door. If the action group cannot be run, the door is not closed and the Event Log says why. **Open Garage Door** and **Pulse Relay** are never delayed. In Shadow Mode nothing runs and nothing waits. The wait is on the action's own thread, so a script that calls Close waits too.
+- **Test Garage Door Setup** checks a tilt sensor's states and the pre-close action group, and leaves out the top contact on a one-sensor door.
+- The plugin logs one line, once a run, when a door uses either new choice, asking for a report on whether it worked.
+
 ## 1.13.4 — 7 December 2026
 
 One fix to the travel time.
