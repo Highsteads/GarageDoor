@@ -16,6 +16,12 @@
 # wait before it presses the button, and gives way if the door has changed
 # in the meantime. Both are off until set, so an existing door behaves as it
 # did. Built from the documents, not yet proven on a real door.
+# Before release (Claude Fable 5.2, from an independent audit): a press on a
+# one-sensor door starts its travel time, so a second Close cannot press a
+# door on its way down; the pre-close wait is kept by the tick thread and
+# no longer holds up the callback thread; a one-sensor door takes its
+# sensor's word at once after an outage; and a delayed press goes only to a
+# door that is still open.
 #
 # v1.13.4 (07-12-2026, Claude Sonnet 5.5): Last travel time ignores a run that
 # went stuck. The time a jammed door sat stuck is not travel, so a run that
@@ -159,6 +165,11 @@ PRESENCE_STATES = ("onState", "occupancy", "motion")
 LUX_STATES      = ("illuminance", "sensorValue")
 LIGHT_RETRY_SECONDS = 60    # how soon a light command that raised is tried again
 HOMEKIT_RETRY_SECONDS = 60  # how soon a HomeKit variable write that raised is tried again
+# How late a close may be pressed after its pre-close wait ended. The warning is
+# only a warning if the press follows it: a tick thread held up for longer (the
+# Mac asleep, a clock that jumped) drops the close and says so. Above the longest
+# press of another door (10 s), which the tick thread may be busy with.
+PRE_CLOSE_LATE_SECONDS = 15
 
 # Events declared in Events.xml
 EV_OPENED       = "doorOpened"
@@ -226,6 +237,19 @@ class Plugin(indigo.PluginBase):
         self._failing = {}
         # (door id, kind) of the "not yet proven" notes already logged this run.
         self._noted = set()
+        # Doors whose relay is being pressed at this moment. A delayed close
+        # presses from the tick thread, so two threads can now reach _pulse:
+        # this stops both getting past the repeat-press check before either
+        # has recorded its press.
+        self._pressing = set()
+        # One-sensor doors: the press that last set the door travelling,
+        # door id -> {"at", "from", "reason"}. Nothing sees such a door leave
+        # its open end, so the press itself starts the travel time. Kept apart
+        # from self.doors, like _last_pulse, so it outlives a device restart.
+        self._single_press = {}
+        # Closes waiting for their pre-close wait to end, door id ->
+        # {"due", "wait", "reason", "toggle"}. The tick thread presses when due.
+        self._pending_close = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -377,6 +401,8 @@ class Plugin(indigo.PluginBase):
         }
         # Index the contacts so deviceUpdated is a dict lookup, not a scan.
         single = G.is_single(props)
+        if not single:
+            self._single_press.pop(dev.id, None)    # left over from a one-sensor setup
         contact_keys = ("bottomContactId",) if single else ("bottomContactId", "topContactId")
         for key in contact_keys:
             try:
@@ -398,6 +424,10 @@ class Plugin(indigo.PluginBase):
             self.doors.pop(dev.id, None)
             for ids in self._watched.values():
                 ids.discard(dev.id)
+        # A close waiting out its warning does not outlive the door's device:
+        # its settings may have just changed, the relay or the warning with them.
+        self._cancel_pending_close(dev, "the door's device was stopped or restarted "
+                                        "during the wait")
 
     def deviceUpdated(self, orig_dev, new_dev):
         super().deviceUpdated(orig_dev, new_dev)
@@ -818,16 +848,14 @@ class Plugin(indigo.PluginBase):
             top,    t_prob, _         = self._contact(props.get("topContactId"), "top contact")
 
         moving_for = (now - st["moving_since"]) if st["moving_since"] else 0.0
-        if single and (initial or st["state"] == G.OPEN) and bottom is not None:
-            # The first look at a one-sensor door off its closed end, or a door
-            # already taken to be open and still off it. Nothing says when it
-            # left, and the travel clock is cleared once it is open, so it is
-            # taken to have been there a while: open, not travelling. Without
-            # this the door read "moving" for a journey's length after every
-            # restart, and flipped back to moving every tick once open.
-            moving_for = G.single_travel_seconds(props) + 1.0
+        press_over = None                           # a one-sensor press whose travel time is up
+        if single:
+            moving_for, press_over = self._single_moving_for(dev_id, st, props, now,
+                                                             initial, bottom, moving_for)
         state, healthy, problem = G.assess_door(bottom, top, moving_for, props,
                                                 bottom_problem=b_prob, top_problem=t_prob)
+        if single and state == G.CLOSED:
+            self._single_press.pop(dev_id, None)    # it arrived: that press is finished
         silence_only = False
         if not problem:
             # A contact not heard from for too long is reported but still
@@ -869,10 +897,21 @@ class Plugin(indigo.PluginBase):
             self._set(dev, "doorState", G.published_state(state, direction), batch=batch)
             self._set(dev, "direction", direction, batch=batch)
             self._set(dev, "isOpen", state == G.OPEN, batch=batch)
-            self._set(dev, "positionSource", G.position_source(state, props), batch=batch)
+            if single:
+                # Travelling on the word of a press, not of the sensor, is the timer too.
+                timed = state == G.MOVING and dev_id in self._single_press
+                self._set(dev, "positionSource", G.position_source(state, props, timed=timed),
+                          batch=batch)
+            else:
+                self._set(dev, "positionSource", G.position_source(state, props), batch=batch)
 
             # --- transitions -------------------------------------------------
             stuck_announced = False
+            # One sensor: a press from the open door set it closing, and the
+            # travel time has passed without the sensor seeing it arrive.
+            close_fell_short = (press_over is not None and press_over.get("from") == G.OPEN
+                                and state == G.OPEN and previous in (G.MOVING, G.OPEN)
+                                and not initial)
             if state != previous:
                 # Where an unknown spell began. Coming back from one to the same end
                 # it started at (or to the first end seen since the plugin started)
@@ -944,6 +983,11 @@ class Plugin(indigo.PluginBase):
                     if outage_hall or self._hall_shows_moving(props):
                         self._apply_lamps(dev, state, props, only_if_different=True,
                                           hall_only=True)
+                elif close_fell_short:
+                    # Not Door Opened and no new Last opened: as far as anyone
+                    # saw, the door never stopped being open. Only the lamps,
+                    # which went to the moving colour, are put back.
+                    self._apply_lamps(dev, state, props)
                 elif not initial:
                     if state != G.UNKNOWN:
                         st["moved_since_start"] = True
@@ -985,6 +1029,16 @@ class Plugin(indigo.PluginBase):
                 # No door change to ride on, so a change of Shadow Mode would leave
                 # the lamps as they were until the door next moved.
                 self._apply_lamps(dev, state, props, only_if_different=True)
+            if close_fell_short:
+                # It may not have moved, or it stopped or came back up; one
+                # sensor cannot tell those apart, so the plugin says what it
+                # knows, and the next Close is free to press again.
+                self.logger.warning(
+                    f"{dev.name}: the door button was pressed ({press_over.get('reason')}) "
+                    f"{int(abs(now - press_over['at']))} seconds ago to close the door, but it "
+                    f"has not reached its closed end, so it is taken to be open. It may "
+                    f"not have moved, or it stopped or came back up. Check the door.")
+                self._queue_event(EV_NO_MOVE, dev)
 
             # --- sensor problems ---------------------------------------------
             # Said once when it starts or changes, not on every tick.
@@ -1060,6 +1114,40 @@ class Plugin(indigo.PluginBase):
                 self._set(dev, "lastAlertSent", "", batch=batch)
         finally:
             self._flush(dev, batch)
+
+    def _single_moving_for(self, dev_id, st, props, now, initial, bottom, moving_for):
+        """How long a one-sensor door is taken to have been off its closed end.
+
+        Returns (seconds, press): the seconds go to the travel timer, which
+        reads the door as travelling up to the travel time and open after it.
+        press is the record of a press whose travel time ran out on this pass,
+        otherwise None.
+
+        A press from the open door, or from one already travelling, starts the
+        travel time from the press (1.14.0): nothing sees a one-sensor door
+        leave its open end, so until then a second Close a few seconds after
+        the first found the door still "open" and pressed again, which stops
+        or reverses a door that is on its way down. While that time runs the
+        door reads as travelling, and Open and Close will not press twice.
+
+        With no such press: the first look at a door off its closed end, a
+        door already taken to be open, and a door whose sensor has just come
+        back from an outage are all taken to have been there a while, so open
+        and not travelling. Nothing says when the door left, and after an
+        outage a travel time counted from the sensor's return made an open
+        door read "closing" and then fire a false Door Opened.
+        """
+        travel = G.single_travel_seconds(props)
+        press = self._single_press.get(dev_id)
+        if press is not None:
+            since = abs(now - press["at"])          # abs: a clock put back a second is not time up
+            if since <= travel:
+                return since, None                  # that press's travel time is running
+            self._single_press.pop(dev_id, None)
+            return travel + 1.0, press              # time is up: open, unless the sensor says closed
+        if bottom is not None and (initial or st["state"] in (G.OPEN, G.UNKNOWN)):
+            return travel + 1.0, None
+        return moving_for, None
 
     def _alarm_flag(self, dev, props, key, label, urgent_key, effect):
         """One of the alarm's variables (Away, Dark) as True or False.
@@ -1477,16 +1565,59 @@ class Plugin(indigo.PluginBase):
                         self._failed(("tick", dev_id), "The door tick", e)
                     else:
                         self._recovered(("tick", dev_id), "The door tick")
-                self.sleep(TICK_SECONDS)
+                # Closes whose pre-close wait is up. Apart from the pass above,
+                # so a door whose tick is failing still has its waiting close
+                # looked at (and dropped, with a reason) when it falls due.
+                for dev_id in list(self._pending_close.keys()):
+                    try:
+                        self._close_when_due(dev_id)
+                    except self.StopThread:
+                        raise
+                    except Exception as e:
+                        self._failed(("due", dev_id), "A close after its warning", e)
+                    else:
+                        self._recovered(("due", dev_id), "A close after its warning")
+                self.sleep(self._tick_sleep() if self._pending_close else TICK_SECONDS)
         except self.StopThread:
-            pass
+            self._drop_pending_closes("the plugin was stopping")
+
+    def _tick_sleep(self):
+        """The tick's sleep, cut short so a waiting close is pressed on time."""
+        try:
+            soonest = min(p["due"] for p in list(self._pending_close.values()))
+        except ValueError:
+            return TICK_SECONDS
+        return max(0.05, min(TICK_SECONDS, soonest - time.time()))
 
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
 
     def _pulse(self, dev, reason):
-        """Fire the momentary relay. Direction is decided by the opener, not us."""
+        """Fire the momentary relay. Direction is decided by the opener, not us.
+
+        One press of a door at a time. Every press used to come from Indigo's
+        one callback thread; a close delayed by the pre-close wait now presses
+        from the tick thread, and without this both could pass the
+        repeat-press check before either had recorded its press.
+        """
+        with self._lock:
+            if dev.id in self._pressing:
+                busy = True
+            else:
+                busy = False
+                self._pressing.add(dev.id)
+        if busy:
+            self.logger.warning(f"{dev.name}: ignoring a press ({reason}) while another "
+                                f"press of the door button is under way")
+            return False
+        try:
+            return self._pulse_now(dev, reason)
+        finally:
+            with self._lock:
+                self._pressing.discard(dev.id)
+
+    def _pulse_now(self, dev, reason):
         st = self.doors.get(dev.id)
         props = st["props"] if st else G.clean_pickers(dict(dev.pluginProps))
         now = time.time()
@@ -1536,10 +1667,16 @@ class Plugin(indigo.PluginBase):
                 # the same.
                 # A one-sensor door shown as open is only inferred open: its
                 # leaving that end is not seen, so a press from there cannot
-                # be checked, and the check would blame a door that is still
-                # on its way down.
-                if (st.get("state") in (G.CLOSED, G.OPEN)
-                        and not (G.is_single(props) and st.get("state") == G.OPEN)):
+                # be checked that way. The press itself starts the door's
+                # travel time instead (_single_moving_for), and the same goes
+                # for a press on a door already travelling, after which the
+                # way it is going is anyone's guess.
+                if G.is_single(props) and st.get("state") in (G.OPEN, G.MOVING):
+                    self._single_press[dev.id] = {"at": now, "from": st["state"],
+                                                  "reason": reason}
+                    if st["state"] == G.MOVING:
+                        st["last_settled"] = None   # stopped or turned back: not known
+                elif st.get("state") in (G.CLOSED, G.OPEN):
                     st["press_check"] = {"at": time.time(), "from": st["state"],
                                          "reason": reason}
         self._set(dev, "lastOperatedBy", reason)
@@ -1582,11 +1719,33 @@ class Plugin(indigo.PluginBase):
             self.logger.error("Action was not aimed at a garage door device")
             return None
 
+    def _door_now(self, dev):
+        """The door's runtime entry, for an action about to decide on a press.
+
+        A one-sensor door is read again first. Its state turns on the clock
+        and on the last press as well as on the sensor, and the tick may not
+        have run since that press, so without this a second Close arriving
+        inside the same second still saw "open". A two-contact door is read
+        as it always was, from the last evaluation.
+        """
+        st = self.doors.get(dev.id, {})
+        if st and G.is_single(st.get("props")):
+            try:
+                self._evaluate(dev.id)
+            except Exception as e:
+                self._failed(("action", dev.id), "Re-reading the door before a press", e)
+            else:
+                self._recovered(("action", dev.id), "Re-reading the door before a press")
+            st = self.doors.get(dev.id, {})
+        return st
+
     def actionOpenDoor(self, action):
         dev = self._door_for(action)
         if not dev:
             return
-        st = self.doors.get(dev.id, {})
+        # Open is the last word: a close still waiting out its warning is dropped.
+        self._cancel_pending_close(dev, "Open was asked for")
+        st = self._door_now(dev)
         if st.get("state") == G.OPEN:
             self.logger.info(f"{dev.name}: already open, nothing to do")
             return                                    # idempotent, per the spec
@@ -1603,8 +1762,8 @@ class Plugin(indigo.PluginBase):
     def _close_blocked(self, dev, st):
         """True (and logged) when a Close should not press the button.
 
-        The checks Close has always made, in the order it made them. Run again
-        after the pre-close wait, because the door may have changed meanwhile.
+        The checks Close has always made, in the order it made them. After a
+        pre-close wait the stricter _delayed_press_blocked is used instead.
         """
         if st.get("state") == G.CLOSED:
             self.logger.info(f"{dev.name}: already closed, nothing to do")
@@ -1618,7 +1777,7 @@ class Plugin(indigo.PluginBase):
         dev = self._door_for(action)
         if not dev:
             return
-        st = self.doors.get(dev.id, {})
+        st = self._door_now(dev)
         if self._close_blocked(dev, st):
             return
         reason = action.props.get("source") or "action:close"
@@ -1627,24 +1786,27 @@ class Plugin(indigo.PluginBase):
         self._pulse(dev, reason)
 
     def _pre_close_warning(self, dev, st, reason, toggle=False):
-        """Warn, wait, and say whether the close should go ahead (1.14).
+        """Warn, and say whether the button should be pressed at once (1.14).
 
-        Runs the door's pre-close action group (a sounder or a lamp), then waits
-        its pre-close seconds, so that anyone under a door closed from a phone
-        has a moment to see or hear it. Nothing set means no warning and no
-        wait: True at once.
+        Runs the door's pre-close action group (a sounder or a lamp), so that
+        anyone under a door closed from a phone has a moment to see or hear
+        it. Nothing set means no warning and no wait: True at once. A group
+        with no wait is run, and True at once.
 
-        The wait is on the action's own thread, so a caller that waits for
-        the action (a script, Claude Bridge) waits too, up to 60 seconds. After
-        it the door is looked at again: if somebody has closed it, or started
-        it moving, or its sensors have gone, the button is NOT pressed, because
-        a press on a moving door stops or reverses it. A warning that cannot
-        run (the group deleted, the call failing) stops the close too, with an
-        error that says so: the warning is what was asked for. Shadow Mode runs
+        With a wait, the close is written down with the time it falls due and
+        this returns False straight away: the tick thread presses the button
+        when the time comes (_close_when_due). The wait is not slept here.
+        Indigo runs every action and every device update of a plugin on one
+        thread, so a sleep of up to 60 seconds on it held up the other doors'
+        actions and every contact change for as long. The caller is not kept
+        waiting either.
+
+        A warning that cannot run (the group deleted, the call failing) stops
+        the close, with an error that says so: the warning is what was asked
+        for. A close already waiting is not asked for twice. Shadow Mode runs
         nothing and waits for nothing, as it does not press the button.
 
-        toggle: the press is a Toggle from an open door, so what must still be
-        true afterwards is that the door is open.
+        toggle: the press is a Toggle from an open door.
         """
         props = st.get("props") or {}
         if not G.pre_close_active(props):
@@ -1655,6 +1817,14 @@ class Plugin(indigo.PluginBase):
             self.logger.info(f"[shadow] {dev.name}: would run the pre-close warning "
                              f"and wait {wait} s before closing ({reason})")
             return True
+
+        waiting = self._pending_close.get(dev.id)
+        if waiting is not None:
+            left = max(0, int(round(waiting["due"] - time.time())))
+            self.logger.info(f"{dev.name}: a close is already due in {left} "
+                             f"second{'' if left == 1 else 's'}, after its warning. "
+                             f"Nothing to do.")
+            return False
 
         name = ""
         if group:
@@ -1672,21 +1842,101 @@ class Plugin(indigo.PluginBase):
                          f"second{'' if wait == 1 else 's'} ({reason})")
         if not wait:
             return True
+        with self._lock:
+            self._pending_close[dev.id] = {"due": time.time() + wait, "wait": wait,
+                                           "reason": reason, "toggle": bool(toggle)}
+        return False
+
+    def _close_when_due(self, dev_id):
+        """Press the button for a close whose pre-close wait is up.
+
+        Called from the tick thread. The door is read afresh first, and the
+        button is pressed only if the door is still open, as it was when the
+        close was asked for (_delayed_press_blocked), and only within
+        PRE_CLOSE_LATE_SECONDS of the time it fell due.
+        """
+        waiting = self._pending_close.get(dev_id)
+        if waiting is None:
+            return
+        left = waiting["due"] - time.time()
+        if 0 < left <= waiting["wait"] + PRE_CLOSE_LATE_SECONDS:
+            return                                  # still waiting
+        with self._lock:
+            waiting = self._pending_close.pop(dev_id, None)
+        if waiting is None:
+            return                                  # cancelled in the meantime
         try:
-            self.sleep(wait)
-        except self.StopThread:
-            self.logger.warning(f"{dev.name}: the plugin was stopping, so the door was "
-                                f"not closed after the warning")
-            return False
-        st = self.doors.get(dev.id, {})
-        if toggle:
-            if st.get("state") != G.OPEN:
-                self.logger.warning(f"{dev.name}: not toggled after the warning, because "
-                                    f"the door is no longer open (it reads "
-                                    f"{st.get('state') or 'unknown'}).")
-                return False
+            dev = indigo.devices[dev_id]
+        except KeyError:
+            return
+        done = "toggled" if waiting["toggle"] else "closed"
+        if left > 0 or -left > PRE_CLOSE_LATE_SECONDS:
+            # Further off than the whole wait (the clock was put back), or
+            # long past (the tick was held up, the Mac slept). Either way the
+            # warning was not just now, so the press it promised is not made.
+            self.logger.warning(f"{dev.name}: not {done} after the warning, because the "
+                                f"wait did not end when it should have (the plugin was "
+                                f"held up, or the clock changed). Ask again if it is "
+                                f"still wanted.")
+            return
+        try:
+            self._evaluate(dev_id)
+        except Exception as e:
+            self.logger.warning(f"{dev.name}: not {done} after the warning, because the "
+                                f"door could not be read again ({e}).")
+            return
+        st = self.doors.get(dev_id, {})
+        if self._delayed_press_blocked(dev, st, waiting["toggle"]):
+            return
+        self._pulse(dev, waiting["reason"])
+
+    def _delayed_press_blocked(self, dev, st, toggle=False):
+        """True (and logged) when a press delayed by the pre-close wait must not go.
+
+        The warning was given for an open door about to close. Only a door
+        that is still open is pressed. One that somebody has shut is left
+        shut. One that is closing, opening, moving, stuck or unknown is left
+        alone: a press on a moving door stops or reverses it, and one that
+        was shut and opened again during the wait is on its way up, where
+        the plain Close check would have pressed it. On a one-sensor door the
+        reading just taken says closed the moment the sensor does.
+        """
+        state = st.get("state")
+        done = "toggled" if toggle else "closed"
+        if state == G.CLOSED and not toggle:
+            self.logger.info(f"{dev.name}: already closed, nothing to do")
             return True
-        return not self._close_blocked(dev, st)
+        if state != G.OPEN:
+            reads = G.published_state(state, G.door_direction(state, st.get("last_settled"))) \
+                if state else "unknown"
+            self.logger.warning(f"{dev.name}: not {done} after the warning, because "
+                                f"the door is no longer open (it reads {reads}).")
+            return True
+        verb = "toggle" if toggle else "close"
+        return (self._refuse_pending(dev, st, verb)
+                or self._refuse_stale_contacts(dev, st, verb))
+
+    def _cancel_pending_close(self, dev, why):
+        """Drop a close that is waiting out its warning, and say so. True if there was one."""
+        with self._lock:
+            waiting = self._pending_close.pop(dev.id, None)
+        if waiting is None:
+            return False
+        done = "toggled" if waiting["toggle"] else "closed"
+        self.logger.warning(f"{dev.name}: {why}, so the door was not {done} after the "
+                            f"warning ({waiting['reason']}).")
+        return True
+
+    def _drop_pending_closes(self, why):
+        """Drop every waiting close, as the plugin stops. Nothing is pressed."""
+        for dev_id in list(self._pending_close.keys()):
+            try:
+                dev = indigo.devices[dev_id]
+            except Exception:
+                with self._lock:
+                    self._pending_close.pop(dev_id, None)
+                continue
+            self._cancel_pending_close(dev, why)
 
     def _refuse_unknown(self, dev, st, verb):
         """Open and Close do nothing while the position is unknown.
@@ -1734,7 +1984,9 @@ class Plugin(indigo.PluginBase):
         props = st.get("props") or {}
         contacts = (("bottomContactId", "bottom contact"), ("topContactId", "top contact"))
         if G.is_single(props):
-            contacts = (("bottomContactId", "sensor"),)
+            # One sensor: a top contact left in the settings plays no part.
+            contacts = (("bottomContactId", "tilt" if G.arrangement(props) == G.ARRANGE_TILT
+                         else "closed-end"),)
         for key, label in contacts:
             try:
                 d = indigo.devices[int(props.get(key) or 0)]
@@ -1787,7 +2039,7 @@ class Plugin(indigo.PluginBase):
         dev = self._door_for(action)
         if dev:
             reason = action.props.get("source") or "action:toggle"
-            st = self.doors.get(dev.id, {})
+            st = self._door_now(dev)
             # A Toggle from an open door closes it, so it gets the pre-close
             # warning too. Pulse Relay is the raw press and never does.
             if (st.get("state") == G.OPEN
@@ -1798,6 +2050,7 @@ class Plugin(indigo.PluginBase):
     def actionPulseRelay(self, action):
         dev = self._door_for(action)
         if dev:
+            self._door_now(dev)                     # a one-sensor door: press from what it is now
             self._pulse(dev, action.props.get("source") or "action:pulse")
 
     def actionRefreshState(self, action):

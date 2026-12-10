@@ -296,9 +296,10 @@ def test_a_one_sensor_door_with_a_dead_sensor_is_unknown_and_says_why(plugin):
     assert any("is offline" in m for m in said["warning"])
 
 
-def test_a_press_from_an_inferred_open_door_is_not_checked_for_movement(plugin, monkeypatch):
+def test_a_press_from_an_inferred_open_door_is_not_given_the_15_second_check(plugin, monkeypatch):
     """A one-sensor door shown as open cannot be seen leaving that end, so the
-    15 second 'did not move' check would blame a door still on its way down."""
+    15 second 'did not move' check would blame a door still on its way down.
+    The press starts the door's travel time instead (test_audit_1140_fixes.py)."""
     p, ind, door, mod = plugin
     clock = _Clock(monkeypatch, mod)
     _single(door)
@@ -310,8 +311,9 @@ def test_a_press_from_an_inferred_open_door_is_not_checked_for_movement(plugin, 
     p.actionToggleDoor(types.SimpleNamespace(deviceId=door.id, props={}))
     assert ("on", 103) in ind.commands                  # the press went
     assert p.doors[door.id].get("press_check") is None
-    clock.advance(40)
+    clock.advance(G.PRESS_CONFIRM_SECONDS + 1)          # 16 s: inside the 20 s travel time
     p._evaluate(door.id)
+    assert door.states["doorState"] == "closing"
     assert "doorDidNotMove" not in _fired(ind)
 
 
@@ -419,6 +421,12 @@ def test_the_setup_test_checks_a_tilt_sensor_and_skips_the_top_contact(plugin, m
 
 
 # ── the pre-close warning ──────────────────────────────────────────────
+#
+# The wait is not slept on the action's thread (that held up every other door
+# and every contact change for up to a minute). The action writes the close
+# down with the time it is due, and the tick thread presses when it comes. So
+# these tests move a clock and run the tick's two steps by hand (_tick), and
+# two of them go through runConcurrentThread itself.
 
 class _Warning:
     """A fake action group that records when it ran."""
@@ -441,7 +449,7 @@ def _open_door(ind):
 
 
 def _sleeps(p, during=None):
-    """Replace the plugin's sleep with a recorder; `during` runs inside the wait."""
+    """Replace the plugin's sleep with a recorder; `during` runs inside each sleep."""
     waits = []
 
     def fake(seconds):
@@ -454,6 +462,13 @@ def _sleeps(p, during=None):
 
 def _close_action(p, door):
     p.actionCloseDoor(types.SimpleNamespace(deviceId=door.id, props={}))
+
+
+def _tick(p, door):
+    """What the tick thread does for one door: read it, then press a close that is due."""
+    p._evaluate(door.id)
+    for dev_id in list(p._pending_close):
+        p._close_when_due(dev_id)
 
 
 def _order(ind):
@@ -471,10 +486,12 @@ def test_with_nothing_set_a_close_presses_at_once(plugin):
     _close_action(p, door)
     assert ("on", 103) in ind.commands
     assert [w for w in waits if w > 1.5] == []         # only the pulse itself sleeps
+    assert p._pending_close == {}
 
 
-def test_a_close_runs_the_group_waits_then_presses(plugin):
-    p, ind, door, _ = plugin
+def test_a_close_runs_the_group_waits_then_presses(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="7")
     warn = _Warning(ind)
     _open_door(ind)
@@ -484,35 +501,254 @@ def test_a_close_runs_the_group_waits_then_presses(plugin):
     ind.commands.clear()
     _close_action(p, door)
     assert warn.ran == [55]
-    assert 7 in waits
+    assert _order(ind) == ["group55"], "the warning has run and nothing is pressed yet"
+    assert waits == [], "the action came straight back: it slept for nothing"
+
+    clock.advance(6.9)
+    _tick(p, door)
+    assert _order(ind) == ["group55"], "not pressed before the wait is up"
+
+    clock.advance(0.2)
+    _tick(p, door)
     assert _order(ind) == ["group55", "on103"], "the warning comes first, then the press"
     assert ("off", 103) in ind.commands
+    assert p._pending_close == {}
+
+    clock.advance(30)
+    _tick(p, door)
+    assert _order(ind) == ["group55", "on103"], "one close asked for is one press"
 
 
-def test_the_wait_comes_between_the_warning_and_the_press(plugin):
-    p, ind, door, _ = plugin
-    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+def test_the_action_does_not_hold_up_another_door_during_the_wait(plugin, monkeypatch):
+    """Indigo runs a plugin's actions and device updates on one thread. Until
+    the wait was moved to the tick, a 60 second wait on one door held up a
+    press on any other door, and every contact change, for a minute."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="60")
+    _Warning(ind)
+    from test_plugin_smoke import FakeDevice
+    ind.devices.add(FakeDevice(111, "Bottom 2", {"contact": True}))
+    ind.devices.add(FakeDevice(112, "Top 2", {"contact": False}))
+    ind.devices.add(FakeDevice(113, "Relay 2", {"onOffState": False}))
+    other = FakeDevice(2, "Side Door", plugin_id=door.pluginId,
+                       props={"bottomContactId": "111", "topContactId": "112",
+                              "relayId": "113"})
+    ind.devices.add(other)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    p.deviceStartComm(other)
+    waits = _sleeps(p)
+    ind.commands.clear()
+
+    _close_action(p, door)                             # 60 s of warning begins
+    p.actionOpenDoor(types.SimpleNamespace(deviceId=other.id, props={}))
+    assert ("on", 113) in ind.commands, "the other door was pressed at once"
+    assert ("on", 103) not in ind.commands
+    assert [w for w in waits if w > 1.5] == [], "nothing slept for the wait"
+
+    # And a contact change on the other door is handled while the first waits.
+    ind.devices[111].states["contact"] = False
+    p.deviceUpdated(ind.devices[111], ind.devices[111])
+    assert other.states["doorState"] == "opening"
+
+    clock.advance(60)
+    _tick(p, door)
+    assert ("on", 103) in ind.commands
+
+
+def test_the_real_tick_presses_a_waiting_close_when_it_is_due(plugin, monkeypatch):
+    """Through runConcurrentThread itself, not the two steps by hand."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="3")
     _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    seen = {}
-    _sleeps(p, during=lambda: seen.setdefault("at_wait", _order(ind)))
     ind.commands.clear()
     _close_action(p, door)
-    assert seen["at_wait"] == ["group55"], "nothing had been pressed while it waited"
+    pressed_at = []
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if ("on", 103) in ind.commands and not pressed_at:
+            pressed_at.append(clock.t)
+        if len(slept) > 12:
+            raise p.StopThread()
+        clock.advance(seconds)
+    p.sleep = sleep
+    start = clock.t
+    p.runConcurrentThread()
+    assert pressed_at, "the tick never pressed the waiting close"
+    assert 3 <= pressed_at[0] - start <= 3 + mod.TICK_SECONDS
+    assert _order(ind) == ["group55", "on103"]
 
 
-def test_a_wait_alone_delays_without_a_group(plugin):
-    p, ind, door, _ = plugin
+def test_the_real_tick_presses_on_time_when_the_close_falls_between_two_ticks(plugin, monkeypatch):
+    """Asked for half a second after a tick, so the due time falls half-way
+    through a later one. The tick cuts that sleep short and presses on time,
+    not half a second late."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseWaitSeconds="3")
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    waits = _sleeps(p)
     ind.commands.clear()
     _close_action(p, door)
-    assert 3 in waits and ("on", 103) in ind.commands
+    asked = clock.t
+    clock.advance(0.5)                                  # the tick thread's next pass
+    pressed_at = []
+    slept = []
+
+    def sleep(seconds):
+        if ("on", 103) in ind.commands and not pressed_at:
+            pressed_at.append(clock.t)
+        slept.append(seconds)
+        if len(slept) > 8:
+            raise p.StopThread()
+        clock.advance(seconds)
+    p.sleep = sleep
+    p.runConcurrentThread()
+    assert pressed_at and abs((pressed_at[0] - asked) - 3.0) < 0.01, pressed_at
+    assert any(abs(sec - 0.5) < 0.01 for sec in slept), slept
+    assert slept[-1] == mod.TICK_SECONDS, "back to the plain tick once nothing is waiting"
+
+
+def test_two_real_threads_the_action_returns_and_the_tick_presses(plugin):
+    """No fake clock and no fake sleep: the tick runs on its own thread, as it
+    does under Indigo, and the action is called from this one."""
+    import threading
+    import time as real_time
+    p, ind, door, mod = plugin
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="1",
+                            pulseMilliseconds="50")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    stop = threading.Event()
+
+    def sleep(seconds):
+        if stop.wait(seconds):
+            raise p.StopThread()
+    p.sleep = sleep
+    ind.commands.clear()
+    tick = threading.Thread(target=p.runConcurrentThread, daemon=True)
+    tick.start()
+    try:
+        began = real_time.time()
+        _close_action(p, door)
+        returned = real_time.time() - began
+        assert returned < 0.5, f"the action took {returned:.2f} s to come back"
+        assert _order(ind) == ["group55"]
+        pressed = None
+        while real_time.time() - began < 5:
+            if ("on", 103) in ind.commands:
+                pressed = real_time.time() - began
+                break
+            real_time.sleep(0.01)
+    finally:
+        stop.set()
+        tick.join(timeout=5)
+    assert not tick.is_alive()
+    assert pressed is not None, "the tick thread never pressed the waiting close"
+    assert 0.95 <= pressed <= 2.5, f"pressed {pressed:.2f} s after a 1 s wait"
+    assert _order(ind) == ["group55", "on103"]
+
+
+def test_a_door_whose_tick_is_failing_still_has_its_waiting_close_dropped(plugin, monkeypatch):
+    """The due close is looked at apart from the door's own pass, so a pass
+    that fails every time cannot leave a close waiting for ever, unsaid, with
+    the tick spinning at its shortest sleep."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="3")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    ind.commands.clear()
+    _close_action(p, door)
+
+    def broken(_dev_id, initial=False):
+        raise RuntimeError("the door cannot be read")
+    monkeypatch.setattr(p, "_evaluate", broken)
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) > 8:
+            raise p.StopThread()
+        clock.advance(seconds)
+    p.sleep = sleep
+    said = _said(p)
+    p.runConcurrentThread()
+    assert ("on", 103) not in ind.commands
+    assert any("could not be read again" in m for m in said["warning"])
+    assert not any("was stopping" in m for m in said["warning"]), "it was dropped when due"
+    assert slept[-3:] == [mod.TICK_SECONDS] * 3, slept
+
+
+def test_a_fault_in_the_due_close_does_not_stop_the_tick(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="3")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    _close_action(p, door)
+    looked = []
+
+    def broken(dev_id):
+        looked.append(dev_id)
+        raise RuntimeError("boom")
+    monkeypatch.setattr(p, "_close_when_due", broken)
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) > 4:
+            raise p.StopThread()
+        clock.advance(seconds)
+    p.sleep = sleep
+    said = _said(p)
+    p.runConcurrentThread()
+    assert len(looked) == 5, "the loop went on, pass after pass"
+    assert sum("A close after its warning failed" in m for m in said["error"]) == 1
+
+
+def test_the_tick_sleeps_less_when_a_close_falls_due_inside_it(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="3")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    assert p._tick_sleep() == mod.TICK_SECONDS         # nothing waiting
+    _close_action(p, door)
+    assert p._tick_sleep() == mod.TICK_SECONDS         # due in 3 s: a full tick
+    clock.advance(2.6)
+    assert 0.39 < p._tick_sleep() < 0.41               # due in 0.4 s
+    clock.advance(5)
+    assert p._tick_sleep() == 0.05                     # overdue: at once, never 0
+
+
+def test_a_wait_alone_delays_without_a_group(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="3")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    ind.commands.clear()
+    _close_action(p, door)
+    assert ("on", 103) not in ind.commands
+    clock.advance(3)
+    _tick(p, door)
+    assert ("on", 103) in ind.commands
 
 
 def test_a_group_alone_runs_and_presses_straight_after(plugin):
@@ -527,90 +763,200 @@ def test_a_group_alone_runs_and_presses_straight_after(plugin):
     _close_action(p, door)
     assert warn.ran == [55] and ("on", 103) in ind.commands
     assert [w for w in waits if w > 1.5] == []
+    assert p._pending_close == {}
 
 
-def test_the_door_is_not_pressed_if_somebody_closed_it_during_the_wait(plugin):
-    p, ind, door, _ = plugin
-    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
-    _Warning(ind)
+def test_a_second_close_during_the_wait_neither_warns_nor_presses_again(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="10")
+    warn = _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-
-    def somebody_shuts_it():
-        _set_contacts(ind, True, False)
-        p._evaluate(door.id)
-    _sleeps(p, during=somebody_shuts_it)
     said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
-    assert door.states["doorState"] == "closed"
-    assert ("on", 103) not in ind.commands, "a press now would open a closed door"
-    assert any("already closed" in m for m in said["info"])
+    clock.advance(4)
+    _close_action(p, door)                             # HomeKit asking again
+    p.actionToggleDoor(types.SimpleNamespace(deviceId=door.id, props={}))
+    assert warn.ran == [55], "the sounder ran once"
+    assert ("on", 103) not in ind.commands
+    assert any("already due in 6 seconds" in m for m in said["info"])
+    clock.advance(6)
+    _tick(p, door)
+    assert _order(ind) == ["group55", "on103"]
+    clock.advance(20)
+    _tick(p, door)
+    assert _order(ind) == ["group55", "on103"], "the first due time stood, and one press"
 
 
-def test_the_door_is_not_pressed_if_it_is_already_closing_after_the_wait(plugin):
-    p, ind, door, _ = plugin
-    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+def test_open_during_the_wait_cancels_the_close(plugin, monkeypatch):
+    """Open is the last thing asked for, so the close that was waiting goes."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="10")
     _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-
-    def wall_button_pressed():
-        _set_contacts(ind, False, False)            # left the top: closing
-        p._evaluate(door.id)
-    _sleeps(p, during=wall_button_pressed)
+    said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
-    assert door.states["doorState"] == "closing"
-    assert ("on", 103) not in ind.commands, "a second press would stop or reverse the door"
-
-
-def test_the_door_is_not_pressed_if_its_sensors_dropped_out_during_the_wait(plugin):
-    p, ind, door, _ = plugin
-    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
-    _Warning(ind)
-    _open_door(ind)
-    _live(p)
-    p.deviceStartComm(door)
-
-    def sensors_drop():
-        ind.devices[101].errorState = "offline"
-        p._evaluate(door.id)
-    _sleeps(p, during=sensors_drop)
-    ind.commands.clear()
-    _close_action(p, door)
+    clock.advance(3)
+    p.actionOpenDoor(types.SimpleNamespace(deviceId=door.id, props={}))
+    assert p._pending_close == {}
+    assert any("Open was asked for" in m and "not closed" in m for m in said["warning"])
+    clock.advance(10)
+    _tick(p, door)
     assert ("on", 103) not in ind.commands
 
 
-def test_a_warning_that_cannot_run_stops_the_close_and_says_so(plugin):
-    p, ind, door, _ = plugin
+def test_a_close_long_overdue_is_dropped_not_pressed_late(plugin, monkeypatch):
+    """The tick thread held up, or the Mac asleep: a press a minute after the
+    sounder stopped is a close with no warning."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    clock.advance(5 + mod.PRE_CLOSE_LATE_SECONDS + 1)
+    _tick(p, door)
+    assert ("on", 103) not in ind.commands
+    assert p._pending_close == {}
+    assert any("did not end when it should have" in m and "not closed" in m
+               for m in said["warning"])
+
+
+def test_a_close_a_little_late_is_still_pressed(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="5")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    ind.commands.clear()
+    _close_action(p, door)
+    clock.advance(5 + mod.PRE_CLOSE_LATE_SECONDS - 1)
+    _tick(p, door)
+    assert ("on", 103) in ind.commands
+
+
+def test_a_clock_put_back_during_the_wait_drops_the_close(plugin, monkeypatch):
+    """Otherwise the close would be pressed an hour after it was asked for."""
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseWaitSeconds="5")
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    clock.advance(-3600)
+    _tick(p, door)
+    assert p._pending_close == {}
+    assert any("did not end when it should have" in m for m in said["warning"])
+    clock.advance(3605)
+    _tick(p, door)
+    assert ("on", 103) not in ind.commands
+
+
+def test_the_door_is_not_pressed_if_somebody_closed_it_during_the_wait(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    _set_contacts(ind, True, False)                    # somebody shuts it
+    clock.advance(5)
+    _tick(p, door)
+    assert door.states["doorState"] == "closed"
+    assert ("on", 103) not in ind.commands, "a press now would open a closed door"
+    assert any("already closed" in m for m in said["info"])
+    assert p._pending_close == {}
+
+
+def test_the_door_is_not_pressed_if_it_is_already_closing_after_the_wait(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    clock.advance(3)
+    _set_contacts(ind, False, False)                   # the wall button: left the top
+    _tick(p, door)
+    clock.advance(2)
+    _tick(p, door)
+    assert door.states["doorState"] == "closing"
+    assert ("on", 103) not in ind.commands, "a second press would stop or reverse the door"
+    assert any("no longer open (it reads closing)" in m for m in said["warning"])
+
+
+def test_the_door_is_not_pressed_if_its_sensors_dropped_out_during_the_wait(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    said = _said(p)
+    ind.commands.clear()
+    _close_action(p, door)
+    ind.devices[101].errorState = "offline"
+    clock.advance(5)
+    _tick(p, door)
+    assert ("on", 103) not in ind.commands
+    assert any("no longer open (it reads unknown)" in m for m in said["warning"])
+
+
+def test_a_warning_that_cannot_run_stops_the_close_and_says_so(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
     _Warning(ind, fail=True)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    waits = _sleeps(p)
     said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
+    assert p._pending_close == {}, "nothing is left waiting to press later"
+    clock.advance(5)
+    _tick(p, door)
     assert ("on", 103) not in ind.commands
-    assert 5 not in waits
     assert any("not closing" in m and "could not be run" in m for m in said["error"])
 
 
-def test_a_deleted_action_group_stops_the_close(plugin):
-    p, ind, door, _ = plugin
+def test_a_deleted_action_group_stops_the_close(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="99", preCloseWaitSeconds="5")
     _Warning(ind, gid=55)                              # group 99 does not exist
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    _sleeps(p)
     said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
+    clock.advance(5)
+    _tick(p, door)
     assert ("on", 103) not in ind.commands
     assert any("not closing" in m for m in said["error"])
 
@@ -622,11 +968,10 @@ def test_pulse_relay_never_waits_or_warns(plugin):
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    waits = _sleeps(p)
     ind.commands.clear()
     p.actionPulseRelay(types.SimpleNamespace(deviceId=door.id, props={}))
     assert ("on", 103) in ind.commands
-    assert warn.ran == [] and 5 not in waits
+    assert warn.ran == [] and p._pending_close == {}
 
 
 def test_opening_never_waits_or_warns(plugin):
@@ -635,25 +980,27 @@ def test_opening_never_waits_or_warns(plugin):
     warn = _Warning(ind)
     _live(p)
     p.deviceStartComm(door)                             # closed
-    waits = _sleeps(p)
     ind.commands.clear()
     p.actionOpenDoor(types.SimpleNamespace(deviceId=door.id, props={}))
     assert ("on", 103) in ind.commands
-    assert warn.ran == [] and 5 not in waits
+    assert warn.ran == [] and p._pending_close == {}
 
 
-def test_a_toggle_from_an_open_door_is_warned(plugin):
-    p, ind, door, _ = plugin
+def test_a_toggle_from_an_open_door_is_warned(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="4")
     warn = _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-    waits = _sleeps(p)
     ind.commands.clear()
     p.actionToggleDoor(types.SimpleNamespace(deviceId=door.id, props={}))
-    assert warn.ran == [55] and 4 in waits
+    assert warn.ran == [55] and _order(ind) == ["group55"]
+    clock.advance(4)
+    _tick(p, door)
     assert _order(ind) == ["group55", "on103"]
+    assert door.states["lastOperatedBy"] == "action:toggle"
 
 
 def test_a_toggle_from_a_closed_door_opens_it_without_a_warning(plugin):
@@ -662,62 +1009,84 @@ def test_a_toggle_from_a_closed_door_opens_it_without_a_warning(plugin):
     warn = _Warning(ind)
     _live(p)
     p.deviceStartComm(door)                             # closed
-    waits = _sleeps(p)
     ind.commands.clear()
     p.actionToggleDoor(types.SimpleNamespace(deviceId=door.id, props={}))
     assert ("on", 103) in ind.commands
-    assert warn.ran == [] and 4 not in waits
+    assert warn.ran == [] and p._pending_close == {}
 
 
-def test_a_toggle_gives_way_if_the_door_changed_during_the_wait(plugin):
-    p, ind, door, _ = plugin
+def test_a_toggle_gives_way_if_the_door_changed_during_the_wait(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="4")
     _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
-
-    def shut():
-        _set_contacts(ind, True, False)
-        p._evaluate(door.id)
-    _sleeps(p, during=shut)
+    said = _said(p)
     ind.commands.clear()
     p.actionToggleDoor(types.SimpleNamespace(deviceId=door.id, props={}))
+    _set_contacts(ind, True, False)                    # shut by hand meanwhile
+    clock.advance(4)
+    _tick(p, door)
     assert ("on", 103) not in ind.commands
+    assert any("not toggled after the warning" in m and "it reads closed" in m
+               for m in said["warning"])
 
 
-def test_shadow_mode_runs_no_warning_and_waits_for_nothing(plugin):
-    p, ind, door, _ = plugin
+def test_shadow_mode_runs_no_warning_and_waits_for_nothing(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
     warn = _Warning(ind)
     _open_door(ind)
     p.startup()                                         # shadow mode is on by default
     p.deviceStartComm(door)
-    waits = _sleeps(p)
     said = _said(p)
     ind.commands.clear()
     _close_action(p, door)
-    assert warn.ran == [] and 5 not in waits
+    assert warn.ran == [] and p._pending_close == {}
+    clock.advance(5)
+    _tick(p, door)
     assert [c for c in ind.commands if c[0] in ("on", "off", "group")] == []
     assert any("would run the pre-close warning" in m for m in said["info"])
 
 
-def test_the_plugin_stopping_during_the_wait_does_not_press(plugin):
-    p, ind, door, _ = plugin
+def test_shadow_mode_switched_on_during_the_wait_does_not_press(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    clock = _Clock(monkeypatch, mod)
     door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
     _Warning(ind)
     _open_door(ind)
     _live(p)
     p.deviceStartComm(door)
+    ind.commands.clear()
+    _close_action(p, door)
+    p.pluginPrefs["shadowMode"] = True
+    clock.advance(5)
+    _tick(p, door)
+    assert ("on", 103) not in ind.commands
+
+
+def test_the_plugin_stopping_during_the_wait_does_not_press(plugin, monkeypatch):
+    p, ind, door, mod = plugin
+    _Clock(monkeypatch, mod)
+    door.pluginProps.update(preCloseActionGroupId="55", preCloseWaitSeconds="5")
+    _Warning(ind)
+    _open_door(ind)
+    _live(p)
+    p.deviceStartComm(door)
+    ind.commands.clear()
+    _close_action(p, door)
 
     def stopping(_s):
         raise p.StopThread()
     p.sleep = stopping
     said = _said(p)
-    ind.commands.clear()
-    _close_action(p, door)
+    p.runConcurrentThread()                             # Indigo stops the thread
     assert ("on", 103) not in ind.commands
-    assert any("was stopping" in m for m in said["warning"])
+    assert p._pending_close == {}
+    assert any("was stopping" in m and "not closed" in m for m in said["warning"])
 
 
 def test_a_close_that_changes_nothing_is_still_refused_before_any_warning(plugin):

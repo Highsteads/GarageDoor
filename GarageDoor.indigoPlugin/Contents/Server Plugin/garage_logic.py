@@ -306,16 +306,18 @@ def derive_state_single(sensor, moving_seconds=0.0, cfg=None):
     return MOVING, True
 
 
-def position_source(state, cfg=None):
+def position_source(state, cfg=None, timed=False):
     """What the door's state rests on: "sensors", "sensor" or "timer".
 
     "sensors": two contacts, so every settled position is seen. "sensor": one
     sensor, and the state is what it sees (or no position at all). "timer": a
-    one-sensor door shown as open, which is worked out from the travel time.
+    one-sensor door shown as open, which is worked out from the travel time,
+    or (timed) one shown as travelling because the button was pressed, which
+    is worked out from the press and the travel time.
     """
     if not is_single(cfg):
         return "sensors"
-    return "timer" if state == OPEN else "sensor"
+    return "timer" if (state == OPEN or timed) else "sensor"
 
 
 def pre_close_group(cfg):

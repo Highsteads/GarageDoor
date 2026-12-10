@@ -34,12 +34,14 @@ A door with one sensor (a contact at the closed end, or a tilt sensor) is read d
 - it lets go — **Opening**, or **Moving** if the plugin did not see the door shut
 - it has been off the closed end for the **seconds to run from closed to fully open** you set — **Open**. This comes from the clock, and **Position source** says **timer** while it applies
 - no reading, or the sensor is off, in error, offline or its plugin stopped — **Unknown**, as with two contacts
+- the plugin presses the button while the door is shown as open — **Closing** for the travel time, then **Closed** when the sensor sees it. If the travel time ends first it goes back to **Open**, the Event Log says so and **Garage Door Did Not Move When Pressed** runs
+- the plugin presses the button while the door is travelling — **Moving** until the travel time is up, because the press may have stopped it or turned it back
 
-There is no **Stuck** and no top contact. A door that stops part-way reads **Open** and the left-open alarm covers it. If the plugin starts with the door off the closed end, it shows **Open** straight away, not **Moving**, because there is nothing to say when it left. These one-sensor readings are built from the documents and not yet proven on a real door.
+There is no **Stuck** and no top contact. A door that stops part-way reads **Open** and the left-open alarm covers it. If the plugin starts with the door off the closed end, or the sensor comes back from an outage with the door off it, it shows **Open** straight away, not **Moving**, because there is nothing to say when it left. A door closed by hand or from the wall button is not seen until it reaches the sensor. While the door is **Closing**, **Opening** or **Moving**, a second **Open** or **Close** does not press the button again. These one-sensor readings are built from the documents and not yet proven on a real door.
 
 ## Closing with a warning
 
-If the door has a pre-close warning, a close made by **Close Garage Door**, or by **Toggle Garage Door** on an open door, goes in three steps: the action group runs, the plugin waits, and then it looks at the door again. It presses the button only if the door is still as it was. A door somebody shut, or one already closing, is left alone, because a second press stops or reverses a moving door.
+If the door has a pre-close warning, a close made by **Close Garage Door**, or by **Toggle Garage Door** on an open door, goes in three steps: the action group runs, the plugin waits, and then it looks at the door again. It presses the button only if the door is still open. A door somebody shut, or one that is closing or opening, is left alone, because a press on a moving door stops or reverses it. The action does not wait: it comes back at once and the plugin presses the button itself when the time is up. A second close during the wait does nothing, and **Open Garage Door**, saving the door's settings or stopping the plugin cancels it.
 
 ## The open-door alarm
 

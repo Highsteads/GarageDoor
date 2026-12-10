@@ -30,6 +30,10 @@ The door took longer than the travel timeout to get from one end to the other. L
 - If it says **ignoring a repeat operation**, two presses came closer together than **Ignore repeat operations within (s)**, five seconds to start with, and the second was ignored on purpose.
 - If it says **already open, nothing to do** or **already closed, nothing to do**, the plugin believes the door is already there. Check the door device shows the right position.
 - If it says **not asked to open** or **not asked to close**, the plugin will not guess which way a press would send the door. The rest of the line says why: the door shows **Unknown**, it has stopped part-way, or the plugin that owns a sensor is not running. Sort that out first, or use **Toggle** to press the button anyway. If it says the button was pressed a few seconds ago, the first press has not moved the door yet, and the plugin waits up to 15 seconds before it will press again.
+- If it says **already closing, nothing to do** or **already opening**, the door is on its way and a second press would stop or reverse it. On a one-sensor door this lasts for the travel time after the plugin pressed the button.
+- If it says **not closed after the warning**, the [pre-close warning](settings.md#the-pre-close-warning) ran and the wait ended, but the door was no longer open, the close was cancelled by **Open Garage Door**, the door's settings were saved, or the plugin could not press on time. The rest of the line says which. Ask again if you still want it closed.
+- If it says **a close is already due**, a close is waiting out its warning and will press when the wait is up.
+- If it says the button was pressed **but it has not reached its closed end**, a one-sensor door did not arrive at its sensor within the travel time. Look at the door: it may not have moved, or it stopped or came back up. If it simply takes longer, raise **seconds to run from closed to fully open**.
 - If it says **no relay configured**, pick the relay in the door's settings.
 - If it says **relay pulse failed**, the relay device could not be switched. Check the relay works from Indigo on its own.
 
